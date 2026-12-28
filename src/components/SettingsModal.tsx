@@ -144,7 +144,7 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
                   disabled={!!dlProgress}
                 >
                   <Download size={14} />
-                  پیش‌دانلود خط‌خوان OCR (۲۱ MB)
+                  پیش‌دانلود خط‌خوان OCR (۱۸ MB)
                 </button>
                 {(cachedModels.length > 0 || ocrCached) && (
                   <button type="button" className="btn btn-danger btn-sm" onClick={handleClearCache}>

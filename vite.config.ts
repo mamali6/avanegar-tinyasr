@@ -14,12 +14,6 @@ export default defineConfig({
         target: 'https://dkaraush.github.io/tinyasr',
         changeOrigin: true,
       },
-      '/ocr-models': {
-        target: 'https://huggingface.co',
-        changeOrigin: true,
-        followRedirects: true,
-        rewrite: (p) => p.replace(/^\/ocr-models/, '/RezaRoustaei/khatkhan/resolve/main'),
-      },
     },
   },
   preview: {
@@ -32,12 +26,6 @@ export default defineConfig({
       '/models': {
         target: 'https://dkaraush.github.io/tinyasr',
         changeOrigin: true,
-      },
-      '/ocr-models': {
-        target: 'https://huggingface.co',
-        changeOrigin: true,
-        followRedirects: true,
-        rewrite: (p) => p.replace(/^\/ocr-models/, '/RezaRoustaei/khatkhan/resolve/main'),
       },
     },
   },

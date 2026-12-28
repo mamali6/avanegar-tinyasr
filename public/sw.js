@@ -1,7 +1,7 @@
 // Offline-First PWA Service Worker + Cross-Origin Isolation headers for TinyASR WebAssembly
-const APP_CACHE = 'avanegar-app-v5';
+const APP_CACHE = 'avanegar-app-v6';
 const MODEL_CACHE = 'tinyasr-models-v1';
-const OCR_MODEL_CACHE = 'khatkhan-models-v1';
+const OCR_MODEL_CACHE = 'khatkhan-models-v2';
 
 const CORE_ASSETS = [
   '/',

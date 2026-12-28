@@ -684,7 +684,7 @@ export default function App() {
               disabled={!!dlProgress || !!busyStage}
             >
               <ScanText size={15} color="var(--accent)" />
-              ذخیره خط‌خوان OCR (۲۱ MB)
+              ذخیره خط‌خوان OCR (۱۸ MB)
             </button>
           )}
 
@@ -1038,7 +1038,7 @@ export default function App() {
                   </div>
                   <div className="dropzone-title">انتخاب یا کشیدن عکس (JPG / PNG / WebP) یا فایل PDF</div>
                   <div className="dropzone-sub">
-                    پشتیبانی از نیم‌فاصله، اعداد و پاورقی‌های فارسی • مدل ۲۱ مگابایتی فقط بار اول دانلود و روی گوشی کش می‌شود
+                    پشتیبانی از نیم‌فاصله، اعداد و پاورقی‌های فارسی • مدل ۱۸ مگابایتی مستقیم از کلادفلر دانلود و روی گوشی کش می‌شود
                   </div>
                 </div>
               </>

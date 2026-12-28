@@ -1,6 +1,6 @@
 import type { DownloadProgress } from '../types';
 
-export const OCR_CACHE_NAME = 'khatkhan-models-v1';
+export const OCR_CACHE_NAME = 'khatkhan-models-v2';
 
 export interface OcrLineResult {
   text: string;
