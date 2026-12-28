@@ -51,6 +51,13 @@ async function gunzip(buf: ArrayBuffer): Promise<ArrayBuffer> {
   return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
 
+function isNativeCapacitor(): boolean {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
+}
+
 async function fetchWithCache(
   fileName: string,
   expectedBytes: number,
@@ -58,6 +65,7 @@ async function fetchWithCache(
 ): Promise<ArrayBuffer> {
   const primaryUrl = `${MODEL_BASE_URL}${fileName}`;
   const fallbackUrl = `${MODEL_FALLBACK_BASE_URL}${fileName}`;
+  const native = isNativeCapacitor();
   const cacheAvailable = typeof caches !== 'undefined';
   let cache: Cache | null = null;
   if (cacheAvailable) {
@@ -75,11 +83,14 @@ async function fetchWithCache(
   }
 
   let res: Response;
+  let servedLocally = false;
   try {
     res = await fetch(primaryUrl, { mode: 'cors' });
     const ct = res.headers.get('content-type') || '';
     if (!res.ok || ct.includes('text/html')) {
       res = await fetch(fallbackUrl, { mode: 'cors' });
+    } else if (native) {
+      servedLocally = true;
     }
   } catch {
     res = await fetch(fallbackUrl, { mode: 'cors' });
@@ -106,7 +117,8 @@ async function fetchWithCache(
   }
   const blob = new Blob(chunks);
   const buf = await blob.arrayBuffer();
-  if (cache) {
+  // Don't duplicate APK-bundled models into WebView Cache Storage
+  if (cache && !servedLocally) {
     try {
       await cache.put(
         primaryUrl,
@@ -616,17 +628,29 @@ class TinyASREngine {
   }
 
   public async getCachedModels(): Promise<string[]> {
-    if (typeof caches === 'undefined') return [];
-    try {
-      const cache = await caches.open(MODEL_CACHE_NAME);
-      const keys = await cache.keys();
-      return keys
-        .map((req) => req.url.split('/').pop() || '')
-        .filter((name) => name.endsWith('.tzf.gz'))
-        .map((name) => name.replace(/\.gz$/, ''));
-    } catch {
-      return [];
+    const found = new Set<string>();
+    if (isNativeCapacitor()) {
+      try {
+        const head = await fetch(`${MODEL_BASE_URL}fa.tzf.gz`, { method: 'HEAD' });
+        const ct = head.headers.get('content-type') || '';
+        if (head.ok && !ct.includes('text/html')) found.add('fa.tzf');
+      } catch {
+        // ignore
+      }
     }
+    if (typeof caches !== 'undefined') {
+      try {
+        const cache = await caches.open(MODEL_CACHE_NAME);
+        const keys = await cache.keys();
+        for (const req of keys) {
+          const name = req.url.split('/').pop() || '';
+          if (name.endsWith('.tzf.gz')) found.add(name.replace(/\.gz$/, ''));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return [...found];
   }
 
   public async clearModelCache(): Promise<void> {

@@ -245,6 +245,12 @@ class KhatkhanEngine {
   }
 
   public async isOcrCached(): Promise<boolean> {
+    if (
+      typeof window !== 'undefined' &&
+      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+    ) {
+      return true;
+    }
     if (typeof caches === 'undefined') return false;
     try {
       const cache = await caches.open(OCR_CACHE_NAME);

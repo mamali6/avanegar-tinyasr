@@ -130,7 +130,10 @@ export default function App() {
   const [studioMode, setStudioMode] = useState<'voice' | 'ocr'>('voice');
   const [mergeMultiFiles, setMergeMultiFiles] = useState(false);
 
-  // Offline / PWA state
+  // Offline / PWA / Native Android state
+  const isNativeAndroid = Boolean(
+    (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [offlineReady, setOfflineReady] = useState(false);
   const [ocrOfflineReady, setOcrOfflineReady] = useState(false);
@@ -803,7 +806,17 @@ export default function App() {
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{engineInfo}</span>
           </div>
 
-          {!isOnline && (
+          {isNativeAndroid && (
+            <div
+              className="engine-badge"
+              style={{ borderColor: 'rgba(5, 150, 105, 0.35)', color: 'var(--success)', fontWeight: 700 }}
+            >
+              <Smartphone size={15} />
+              <span>نسخه مستقل اندروید (۱۰۰٪ آفلاین)</span>
+            </div>
+          )}
+
+          {!isOnline && !isNativeAndroid && (
             <div
               className="engine-badge"
               style={{ borderColor: 'var(--warn)', color: 'var(--warn)', fontWeight: 700 }}
@@ -819,7 +832,7 @@ export default function App() {
               style={{ borderColor: 'rgba(5, 150, 105, 0.35)', color: 'var(--success)', fontWeight: 600 }}
             >
               <CheckCircle2 size={15} />
-              <span>مدل صوتی فارسی کش شد</span>
+              <span>{isNativeAndroid ? 'مدل صوتی فارسی (داخلی آماده)' : 'مدل صوتی فارسی کش شد'}</span>
             </div>
           ) : (
             <button
@@ -839,7 +852,7 @@ export default function App() {
               style={{ borderColor: 'rgba(5, 150, 105, 0.35)', color: 'var(--success)', fontWeight: 600 }}
             >
               <CheckCircle2 size={15} />
-              <span>مدل خط‌خوان OCR کش شد</span>
+              <span>{isNativeAndroid ? 'مدل خط‌خوان OCR (داخلی آماده)' : 'مدل خط‌خوان OCR کش شد'}</span>
             </div>
           ) : (
             <button

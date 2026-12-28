@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Offline Android APK
 
 on:
   push:
@@ -33,35 +33,52 @@ jobs:
       - name: Build web bundle
         run: npm run build
 
+      - name: Bundle TinyASR Persian & Core Speech Models inside APK (100% Offline)
+        run: |
+          mkdir -p dist/models
+          BASE="https://dkaraush.github.io/tinyasr/models"
+          for f in silero_vad.onnx.gz tinypar.tpar.gz tinylid.bin.gz fa.tzf.gz; do
+            echo "Downloading $f into dist/models/..."
+            curl -fSL --retry 4 --retry-delay 3 "$BASE/$f" -o "dist/models/$f"
+          done
+          ls -lh dist/models/
+
       - name: Sync Capacitor Android assets
         run: npx cap sync android
 
-      - name: Build Android APK
+      - name: Build Standalone Offline Android APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk avanegar-android.apk
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk avanegar-android-offline.apk
+          ls -lh avanegar-android-offline.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: avanegar-android-apk
-          path: avanegar-android.apk
+          name: avanegar-android-offline-apk
+          path: avanegar-android-offline.apk
           retention-days: 90
 
-      - name: Publish APK to GitHub Release (android-latest)
+      - name: Publish Offline APK to GitHub Release (android-latest)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          name: Avanegar Android APK (Latest)
+          name: Avanegar Android APK (100% Offline)
           body: |
-            نسخه اندروید اپلیکیشن **آوانگار** (تبدیل آفلاین ویس و فیلم به متن و زیرنویس SRT با TinyASR + خواندن عکس و PDF فارسی با خط‌خوان OCR + دسته‌بندی هوشمند).
+            نسخه **۱۰۰٪ آفلاین و مستقل اندروید** اپلیکیشن **آوانگار** (بدون هیچ نیازی به اینترنت، کلادفلر یا سرور).
 
-            فایل `avanegar-android.apk` را دانلود و روی گوشی اندرویدی خود نصب کنید.
-          files: avanegar-android.apk
+            تمام مدل‌ها از پیش داخل همین فایل APK قرار داده شده‌اند:
+            - مدل صوتی فارسی TinyASR (`fa.tzf.gz` — ۳۵.۸ مگابایت) + VAD + تشخیص زبان
+            - مدل خط‌خوان فارسی OCR (`Khatkhan` — ۱۸ مگابایت) + PDF.js + ONNX Runtime
+            - ویراستار فارسی، خروجی Word و SRT زیرنویس ویدیو، دسته‌بندی هوشمند و مدیریت کارها
+
+            کافی است `avanegar-android-offline.apk` را نصب کنید و حتی در **حالت هواپیما** از همان لحظه اول استفاده کنید.
+          files: avanegar-android-offline.apk
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

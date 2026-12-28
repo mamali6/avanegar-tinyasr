@@ -112,13 +112,17 @@ async function fetchModelCached(
   }
 
   let bytes: Uint8Array;
+  let servedFromLocalApk = false;
   try {
     bytes = await downloadWithRetry(primaryUrl, onFileProgress, 3);
+    if (self.location.hostname === 'localhost' && self.location.protocol === 'https:') {
+      servedFromLocalApk = true;
+    }
   } catch {
     bytes = await downloadWithRetry(fallbackUrl, onFileProgress, 2);
   }
 
-  if (cache) {
+  if (cache && !servedFromLocalApk) {
     try {
       await cache.put(
         primaryUrl,
