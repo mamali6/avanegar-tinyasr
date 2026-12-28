@@ -1,0 +1,251 @@
+import React, { useEffect, useState } from 'react';
+import { Cpu, Download, Sparkles, Trash2, X } from 'lucide-react';
+import { tinyASREngine } from '../engine/tinyasrEngine';
+import { MODELS } from '../engine/models';
+import { khatkhanEngine } from '../ocr/khatkhanEngine';
+import type { AIConfig, DownloadProgress } from '../types';
+
+interface Props {
+  aiConfig: AIConfig;
+  onSaveAI: (cfg: AIConfig) => void;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, onNotify }) => {
+  const [cfg, setCfg] = useState<AIConfig>(aiConfig);
+  const [cachedModels, setCachedModels] = useState<string[]>([]);
+  const [ocrCached, setOcrCached] = useState(false);
+  const [dlProgress, setDlProgress] = useState<DownloadProgress | null>(null);
+
+  const refreshCache = async () => {
+    const [list, hasOcr] = await Promise.all([tinyASREngine.getCachedModels(), khatkhanEngine.isOcrCached()]);
+    setCachedModels(list);
+    setOcrCached(hasOcr);
+  };
+
+  useEffect(() => {
+    refreshCache();
+  }, []);
+
+  const handleDownloadPersian = async () => {
+    try {
+      await tinyASREngine.ensureModel('fa.tzf', (p) => setDlProgress(p));
+      setDlProgress(null);
+      await refreshCache();
+      onNotify('مدل فارسی TinyASR با موفقیت دانلود و در کش مرورگر ذخیره شد.');
+    } catch (err) {
+      setDlProgress(null);
+      onNotify(err instanceof Error ? err.message : 'خطا در دانلود مدل');
+    }
+  };
+
+  const handleDownloadOcr = async () => {
+    try {
+      await khatkhanEngine.preload((p) => setDlProgress(p));
+      setDlProgress(null);
+      await refreshCache();
+      onNotify('مدل خط‌خوان فارسی (OCR) دانلود و در کش مرورگر ذخیره شد.');
+    } catch (err) {
+      setDlProgress(null);
+      onNotify(err instanceof Error ? err.message : 'خطا در دانلود مدل خط‌خوان');
+    }
+  };
+
+  const handleClearCache = async () => {
+    await Promise.all([tinyASREngine.clearModelCache(), khatkhanEngine.clearOcrCache()]);
+    await refreshCache();
+    onNotify('کش مدل‌های صوتی و OCR پاک شد.');
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveAI(cfg);
+    onNotify('تنظیمات ذخیره شد.');
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h3>تنظیمات موتور TinyASR و دسته‌بندی هوشمند</h3>
+          <button className="icon-btn-xs" onClick={onClose} aria-label="بستن">
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave}>
+          <div className="modal-body">
+            {/* Model Cache Section */}
+            <div className="quick-text-box">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                  <Cpu size={18} />
+                  مدل‌های آفلاین ذخیره‌شده در مرورگر
+                </div>
+                <span className="tag-pill">
+                  {cachedModels.length + (ocrCached ? 1 : 0)} مدل کش‌شده
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
+                مدل‌های TinyASR (حدود ۳۵ مگابایت برای فارسی) فقط یک بار دانلود می‌شوند و در کش مرورگر می‌مانند تا دفعات بعدی فوری و بدون نیاز به اینترنت اجرا شوند.
+              </p>
+
+              {(cachedModels.length > 0 || ocrCached) && (
+                <div className="note-tags">
+                  {cachedModels.map((f) => {
+                    const spec = MODELS.find((m) => m.file === f);
+                    return (
+                      <span key={f} className="tag-pill">
+                        ✓ صوتی: {spec ? spec.nameFa : f}
+                      </span>
+                    );
+                  })}
+                  {ocrCached && <span className="tag-pill">✓ خط‌خوان OCR (فارسی)</span>}
+                </div>
+              )}
+
+              {dlProgress && (
+                <div className="progress-banner">
+                  <div className="progress-row">
+                    <span>
+                      {dlProgress.phase === 'downloading'
+                        ? `در حال دانلود مدل ${dlProgress.modelName}...`
+                        : `در حال بارگذاری در حافظه WebAssembly...`}
+                    </span>
+                    <span>
+                      {(dlProgress.loaded / 1e6).toFixed(1)} / {(dlProgress.total / 1e6).toFixed(1)} MB
+                    </span>
+                  </div>
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${Math.min(100, (dlProgress.loaded / Math.max(1, dlProgress.total)) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleDownloadPersian}
+                  disabled={!!dlProgress}
+                >
+                  <Download size={14} />
+                  پیش‌دانلود صوتی فارسی (۳۵.۸ MB)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleDownloadOcr}
+                  disabled={!!dlProgress}
+                >
+                  <Download size={14} />
+                  پیش‌دانلود خط‌خوان OCR (۲۱ MB)
+                </button>
+                {(cachedModels.length > 0 || ocrCached) && (
+                  <button type="button" className="btn btn-danger btn-sm" onClick={handleClearCache}>
+                    <Trash2 size={14} />
+                    پاک کردن کش مدل‌ها
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Optional AI Categorizer Section */}
+            <div className="quick-text-box">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                  <Sparkles size={18} />
+                  دسته‌بندی پیشرفته با هوش مصنوعی (اختیاری)
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={cfg.enabled}
+                    onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
+                  />
+                  فعال
+                </label>
+              </div>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
+                به‌صورت پیش‌فرض، اپ با موتور هوشمند محلی (۱۰۰٪ رایگان و آفلاین) متن‌ها را بر اساس کلمات کلیدی دسته‌بندی و کارهای روزانه را استخراج می‌کند. اگر کلید API (مثل Gemini یا OpenAI/OpenRouter) وارد کنید، خلاصه‌سازی و دسته‌بندی معنایی دقیق‌تر نیز فعال می‌شود.
+              </p>
+
+              {cfg.enabled && (
+                <>
+                  <div className="field">
+                    <label>سرویس‌دهنده</label>
+                    <select
+                      className="select-box"
+                      value={cfg.provider}
+                      onChange={(e) => {
+                        const provider = e.target.value as AIConfig['provider'];
+                        setCfg({
+                          ...cfg,
+                          provider,
+                          model: provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini',
+                        });
+                      }}
+                    >
+                      <option value="gemini">Google Gemini API</option>
+                      <option value="openai-compatible">OpenAI / OpenRouter / Ollama سازگار</option>
+                    </select>
+                  </div>
+
+                  {cfg.provider === 'openai-compatible' && (
+                    <div className="field">
+                      <label>آدرس Endpoint</label>
+                      <input
+                        className="input-box"
+                        dir="ltr"
+                        value={cfg.endpoint}
+                        onChange={(e) => setCfg({ ...cfg, endpoint: e.target.value })}
+                        placeholder="https://api.openai.com/v1/chat/completions"
+                      />
+                    </div>
+                  )}
+
+                  <div className="field">
+                    <label>نام مدل</label>
+                    <input
+                      className="input-box"
+                      dir="ltr"
+                      value={cfg.model}
+                      onChange={(e) => setCfg({ ...cfg, model: e.target.value })}
+                      placeholder={cfg.provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>کلید API (فقط در مرورگر خودتان ذخیره می‌شود)</label>
+                    <input
+                      className="input-box"
+                      dir="ltr"
+                      type="password"
+                      value={cfg.apiKey}
+                      onChange={(e) => setCfg({ ...cfg, apiKey: e.target.value })}
+                      placeholder="AIza... یا sk-..."
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="modal-footer">
+            <button type="button" className="btn btn-secondary" onClick={onClose}>
+              بستن
+            </button>
+            <button type="submit" className="btn btn-primary">
+              ذخیره تنظیمات
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
