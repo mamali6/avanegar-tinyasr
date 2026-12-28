@@ -163,3 +163,69 @@ export function exportNotesAsJson(notes: VoiceNote[], categories: Category[]): s
   const cleanNotes = notes.map(({ audioBlob: _blob, ...rest }) => rest);
   return JSON.stringify({ exportedAt: new Date().toISOString(), categories, notes: cleanNotes }, null, 2);
 }
+
+export async function importBackupJson(rawJson: string): Promise<{ importedNotes: number; importedCategories: number }> {
+  const parsed = JSON.parse(rawJson);
+  if (!parsed || (!Array.isArray(parsed.notes) && !Array.isArray(parsed.categories))) {
+    throw new Error('فرمت فایل بکاپ JSON معتبر نیست.');
+  }
+
+  let importedCategories = 0;
+  let importedNotes = 0;
+
+  if (Array.isArray(parsed.categories)) {
+    const existingCats = await getAllCategories();
+    const existingIds = new Set(existingCats.map((c) => c.id));
+    for (const c of parsed.categories) {
+      if (c && typeof c.id === 'string' && typeof c.name === 'string' && !existingIds.has(c.id)) {
+        await saveCategory({
+          id: c.id,
+          name: c.name,
+          icon: typeof c.icon === 'string' ? c.icon : '📌',
+          color: typeof c.color === 'string' ? c.color : '#3b82f6',
+          description: typeof c.description === 'string' ? c.description : '',
+          keywords: Array.isArray(c.keywords) ? c.keywords.filter((k: unknown): k is string => typeof k === 'string') : [],
+        });
+        importedCategories++;
+      }
+    }
+  }
+
+  if (Array.isArray(parsed.notes)) {
+    const existingNotes = await getAllNotes();
+    const existingMap = new Map(existingNotes.map((n) => [n.id, n]));
+    for (const n of parsed.notes) {
+      if (!n || typeof n.id !== 'string' || typeof n.text !== 'string') continue;
+      const cur = existingMap.get(n.id);
+      if (cur && (cur.updatedAt || 0) >= (n.updatedAt || 0)) continue;
+      const cleanNote: VoiceNote = {
+        id: n.id,
+        title: typeof n.title === 'string' ? n.title : 'یادداشت بازیابی‌شده',
+        text: n.text,
+        words: Array.isArray(n.words) ? n.words : [],
+        subtitles: Array.isArray(n.subtitles) ? n.subtitles : undefined,
+        ocrLines: Array.isArray(n.ocrLines) ? n.ocrLines : undefined,
+        categoryId: typeof n.categoryId === 'string' ? n.categoryId : 'general',
+        manualCategory: !!n.manualCategory,
+        confidence: typeof n.confidence === 'number' ? n.confidence : 0.5,
+        matchedKeywords: Array.isArray(n.matchedKeywords) ? n.matchedKeywords : [],
+        tags: Array.isArray(n.tags) ? n.tags : [],
+        actionItems: Array.isArray(n.actionItems) ? n.actionItems : [],
+        summary: typeof n.summary === 'string' ? n.summary : undefined,
+        language: typeof n.language === 'string' ? n.language : 'fa',
+        durationSec: typeof n.durationSec === 'number' ? n.durationSec : 0,
+        rtf: typeof n.rtf === 'number' ? n.rtf : undefined,
+        source: n.source === 'mic' || n.source === 'file' || n.source === 'ocr' || n.source === 'text' ? n.source : 'text',
+        fileName: typeof n.fileName === 'string' ? n.fileName : undefined,
+        ocrMeta: n.ocrMeta,
+        createdAt: typeof n.createdAt === 'number' ? n.createdAt : Date.now(),
+        updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
+        pinned: !!n.pinned,
+      };
+      await saveNote(cleanNote);
+      importedNotes++;
+    }
+  }
+
+  return { importedNotes, importedCategories };
+}

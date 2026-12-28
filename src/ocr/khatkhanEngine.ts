@@ -11,6 +11,7 @@ export interface OcrLineResult {
 
 export interface OcrDocumentResult {
   text: string;
+  lines: Array<{ text: string; conf: number; unsure: boolean; page: number }>;
   pageCount: number;
   lineCount: number;
   unsureLines: number;
@@ -198,6 +199,7 @@ class KhatkhanEngine {
       }
 
       const pageTexts: string[] = [];
+      const allOcrLines: Array<{ text: string; conf: number; unsure: boolean; page: number }> = [];
       let totalLines = 0;
       let totalUnsure = 0;
       let totalMs = 0;
@@ -212,11 +214,13 @@ class KhatkhanEngine {
           callbacks?.onProgress?.((i + frac) / pages.length);
         });
 
-        const cleanLines = lines
-          .map((l) => l.text.trim())
-          .filter(Boolean);
+        const validLines = lines
+          .map((l) => ({ text: l.text.trim(), conf: l.conf, unsure: !!l.unsure, page: i + 1 }))
+          .filter((l) => l.text.length > 0);
+        allOcrLines.push(...validLines);
+        const cleanLines = validLines.map((l) => l.text);
         totalLines += cleanLines.length;
-        totalUnsure += lines.filter((l) => l.unsure).length;
+        totalUnsure += validLines.filter((l) => l.unsure).length;
         totalMs += ms;
 
         if (cleanLines.length) {
@@ -229,6 +233,7 @@ class KhatkhanEngine {
 
       return {
         text: pageTexts.join('\n\n').trim(),
+        lines: allOcrLines,
         pageCount: pages.length,
         lineCount: totalLines,
         unsureLines: totalUnsure,

@@ -101,6 +101,11 @@ export default {
       return proxyCachedBinary(request, ctx, `${UPSTREAM_OCR_BASE}${file}`);
     }
 
+    // 2.5) Web Share Target fallback when SW hasn't intercepted
+    if (url.pathname === '/share-target') {
+      return Response.redirect(`${url.origin}/`, 303);
+    }
+
     // 3) Static SPA assets with COOP/COEP headers for multi-threaded WASM
     const assetResponse = await env.ASSETS.fetch(request);
     const headers = applyIsolationHeaders(new Headers(assetResponse.headers));

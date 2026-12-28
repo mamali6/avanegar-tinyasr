@@ -36,10 +36,10 @@ import { categorizeOffline, categorizeWithAI } from './categorizer/categorizer';
 import { CategoryModal } from './components/CategoryModal';
 import { NoteDetailModal } from './components/NoteDetailModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TasksHub } from './components/TasksHub';
 import { getLangLabel, MODELS } from './engine/models';
 import { tinyASREngine, wordsToText, type LiveTranscriptUpdate } from './engine/tinyasrEngine';
 import { khatkhanEngine } from './ocr/khatkhanEngine';
-import { buildSubtitleCues, cuesToSrt, isVideoNote } from './subtitles/srt';
 import {
   deleteCategory,
   deleteNote,
@@ -47,12 +47,15 @@ import {
   exportNotesAsMarkdown,
   getAllCategories,
   getAllNotes,
+  importBackupJson,
   loadAIConfig,
   saveAIConfig,
   saveCategory,
   saveNote,
 } from './storage/db';
-import type { AIConfig, Category, DownloadProgress, VoiceNote } from './types';
+import { buildSubtitleCues, cuesToSrt, isVideoNote } from './subtitles/srt';
+import type { AIConfig, Category, DownloadProgress, OcrLineData, TranscriptWord, VoiceNote } from './types';
+import { acquireWakeLock, type WakeLockHandle } from './utils/wakeLock';
 
 function formatDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec));
@@ -123,8 +126,9 @@ export default function App() {
   const [showQuickText, setShowQuickText] = useState(false);
   const [quickText, setQuickText] = useState('');
 
-  // Studio mode ('voice' | 'ocr')
+  // Studio mode ('voice' | 'ocr') & batch merge option
   const [studioMode, setStudioMode] = useState<'voice' | 'ocr'>('voice');
+  const [mergeMultiFiles, setMergeMultiFiles] = useState(false);
 
   // Offline / PWA state
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
@@ -141,6 +145,9 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const ocrInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const notesSectionRef = useRef<HTMLElement | null>(null);
+  const wakeLockRef = useRef<WakeLockHandle | null>(null);
   const timerRef = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
@@ -264,6 +271,7 @@ export default function App() {
       source: VoiceNote['source'];
       fileName?: string;
       ocrMeta?: VoiceNote['ocrMeta'];
+      ocrLines?: OcrLineData[];
       audioBlob?: Blob;
       audioMime?: string;
     }) => {
@@ -281,6 +289,7 @@ export default function App() {
         text: cleanText,
         words: payload.words,
         subtitles,
+        ocrLines: payload.ocrLines,
         categoryId: res.categoryId,
         manualCategory: false,
         confidence: res.confidence,
@@ -321,6 +330,8 @@ export default function App() {
         const result = await tinyASREngine.stopLiveRecording();
         setIsRecording(false);
         setAudioLevels(Array(16).fill(0.12));
+        await wakeLockRef.current?.release();
+        wakeLockRef.current = null;
         if (result) {
           await createNoteFromTranscript({
             text: result.text,
@@ -357,6 +368,7 @@ export default function App() {
       setDlProgress(null);
       setBusyStage(null);
       setIsRecording(true);
+      wakeLockRef.current = await acquireWakeLock();
       tinyASREngine.getCachedModels().then((c) => setOfflineReady(c.includes('fa.tzf'))).catch(() => {});
       timerRef.current = window.setInterval(() => setRecSeconds((s) => s + 1), 1000);
     } catch (err) {
@@ -381,66 +393,218 @@ export default function App() {
     const files = Array.from(fileList).filter((f) => f.size > 0);
     if (!files.length || isRecording) return;
     setErrorMsg(null);
+    const wl = await acquireWakeLock();
 
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      const prefix = files.length > 1 ? `(${i + 1}/${files.length}) ` : '';
+    const shouldMerge = mergeMultiFiles && files.length > 1;
+    const mergedTexts: string[] = [];
+    const mergedWords: TranscriptWord[] = [];
+    const mergedOcrLines: OcrLineData[] = [];
+    let mergedDuration = 0;
+    let mergedPages = 0;
+    let mergedUnsure = 0;
+    let mergedMs = 0;
+    let mergedLang = language === 'auto' ? 'fa' : language;
+    let hasAnyOcr = false;
+    let hasAnyAudio = false;
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const prefix = files.length > 1 ? `(${i + 1}/${files.length}) ` : '';
+        try {
+          setFileProgress(0);
+          if (isOcrFile(f)) {
+            hasAnyOcr = true;
+            setStudioMode('ocr');
+            const res = await khatkhanEngine.recognizeFile(f, {
+              onStage: (s) => setBusyStage(prefix + s),
+              onDownload: (p) => setDlProgress(p),
+              onProgress: (ratio) => setFileProgress(ratio),
+            });
+            setDlProgress(null);
+            khatkhanEngine.isOcrCached().then(setOcrOfflineReady).catch(() => {});
+
+            if (shouldMerge) {
+              if (res.text) mergedTexts.push(`— ${f.name} —\n${res.text}`);
+              for (const line of res.lines) {
+                mergedOcrLines.push({ ...line, page: line.page + mergedPages });
+              }
+              mergedPages += res.pageCount;
+              mergedUnsure += res.unsureLines;
+              mergedMs += res.ms;
+            } else {
+              setBusyStage(`${prefix}در حال دسته‌بندی هوشمند متن استخراج‌شده...`);
+              await createNoteFromTranscript({
+                text: res.text,
+                words: [],
+                language: 'fa',
+                durationSec: 0,
+                source: 'ocr',
+                fileName: f.name,
+                ocrLines: res.lines,
+                ocrMeta: {
+                  pageCount: res.pageCount,
+                  lineCount: res.lineCount,
+                  unsureLines: res.unsureLines,
+                  ms: res.ms,
+                },
+                audioBlob: f.type.startsWith('image/') ? f : undefined,
+                audioMime: f.type || undefined,
+              });
+            }
+          } else {
+            hasAnyAudio = true;
+            const res = await tinyASREngine.transcribeFile(f, language, {
+              onStage: (s) => setBusyStage(prefix + s),
+              onDownload: (p) => setDlProgress(p),
+              onProgress: (ratio) => setFileProgress(ratio),
+            });
+            setDlProgress(null);
+            tinyASREngine.getCachedModels().then((c) => setOfflineReady(c.includes('fa.tzf'))).catch(() => {});
+            mergedLang = res.language;
+
+            if (shouldMerge) {
+              if (res.text) mergedTexts.push(`— ${f.name} —\n${res.text}`);
+              for (const w of res.words) {
+                mergedWords.push({
+                  ...w,
+                  start: Number(((w.start || 0) + mergedDuration).toFixed(3)),
+                  end: typeof w.end === 'number' ? Number((w.end + mergedDuration).toFixed(3)) : undefined,
+                });
+              }
+              mergedDuration += res.durationSec;
+            } else {
+              setBusyStage(`${prefix}در حال دسته‌بندی هوشمند متن...`);
+              await createNoteFromTranscript({
+                text: res.text,
+                words: res.words,
+                language: res.language,
+                durationSec: res.durationSec,
+                rtf: res.rtf,
+                source: 'file',
+                fileName: f.name,
+                audioBlob: f,
+                audioMime: f.type || 'audio/ogg',
+              });
+            }
+          }
+        } catch (err) {
+          setErrorMsg(`خطا در پردازش فایل ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      if (shouldMerge && mergedTexts.length > 0) {
+        setBusyStage('در حال ادغام و دسته‌بندی یادداشت یکپارچه...');
+        await createNoteFromTranscript({
+          text: mergedTexts.join('\n\n'),
+          words: mergedWords,
+          language: hasAnyAudio ? mergedLang : 'fa',
+          durationSec: mergedDuration,
+          source: hasAnyOcr && !hasAnyAudio ? 'ocr' : 'file',
+          fileName: `${files.length} فایل ادغام‌شده`,
+          ocrLines: mergedOcrLines.length ? mergedOcrLines : undefined,
+          ocrMeta: mergedPages
+            ? { pageCount: mergedPages, lineCount: mergedOcrLines.length, unsureLines: mergedUnsure, ms: mergedMs }
+            : undefined,
+        });
+      }
+    } finally {
+      await wl.release();
+      setDlProgress(null);
+      setBusyStage(null);
+      setFileProgress(null);
+    }
+  };
+
+  // Receive files/text shared from Telegram or other apps via Web Share Target
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('shared') !== '1' || typeof caches === 'undefined') return;
+    window.history.replaceState({}, '', '/');
+
+    (async () => {
       try {
-        setFileProgress(0);
-        if (isOcrFile(f)) {
-          setStudioMode('ocr');
-          const res = await khatkhanEngine.recognizeFile(f, {
-            onStage: (s) => setBusyStage(prefix + s),
-            onDownload: (p) => setDlProgress(p),
-            onProgress: (ratio) => setFileProgress(ratio),
-          });
-          setDlProgress(null);
-          khatkhanEngine.isOcrCached().then(setOcrOfflineReady).catch(() => {});
-          setBusyStage(`${prefix}در حال دسته‌بندی هوشمند متن استخراج‌شده...`);
+        const cache = await caches.open('avanegar-share-v1');
+        const metaRes = await cache.match('/__shared_meta');
+        if (!metaRes) return;
+        const meta = (await metaRes.json()) as { files: Array<{ key: string; name: string; type: string }>; text: string };
+        const files: File[] = [];
+        for (const item of meta.files || []) {
+          const r = await cache.match(item.key);
+          if (r) {
+            const blob = await r.blob();
+            files.push(new File([blob], item.name, { type: item.type || blob.type }));
+          }
+        }
+        await caches.delete('avanegar-share-v1');
+
+        if (files.length > 0) {
+          notify(`${files.length} فایل از اشتراک‌گذاری دریافت شد؛ در حال پردازش...`);
+          await handleFiles(files);
+        } else if (meta.text) {
           await createNoteFromTranscript({
-            text: res.text,
+            text: meta.text,
             words: [],
             language: 'fa',
             durationSec: 0,
-            source: 'ocr',
-            fileName: f.name,
-            ocrMeta: {
-              pageCount: res.pageCount,
-              lineCount: res.lineCount,
-              unsureLines: res.unsureLines,
-              ms: res.ms,
-            },
-            audioBlob: f.type.startsWith('image/') ? f : undefined,
-            audioMime: f.type || undefined,
-          });
-        } else {
-          const res = await tinyASREngine.transcribeFile(f, language, {
-            onStage: (s) => setBusyStage(prefix + s),
-            onDownload: (p) => setDlProgress(p),
-            onProgress: (ratio) => setFileProgress(ratio),
-          });
-          setDlProgress(null);
-          tinyASREngine.getCachedModels().then((c) => setOfflineReady(c.includes('fa.tzf'))).catch(() => {});
-          setBusyStage(`${prefix}در حال دسته‌بندی هوشمند متن...`);
-          await createNoteFromTranscript({
-            text: res.text,
-            words: res.words,
-            language: res.language,
-            durationSec: res.durationSec,
-            rtf: res.rtf,
-            source: 'file',
-            fileName: f.name,
-            audioBlob: f,
-            audioMime: f.type || 'audio/ogg',
+            source: 'text',
           });
         }
-      } catch (err) {
-        setErrorMsg(`خطا در پردازش فایل ${f.name}: ${err instanceof Error ? err.message : String(err)}`);
+      } catch {
+        // ignore
       }
+    })();
+  }, [categories.length]);
+
+  const handleImportBackup = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const { importedNotes, importedCategories } = await importBackupJson(raw);
+      const [cats, allNotes] = await Promise.all([getAllCategories(), getAllNotes()]);
+      setCategories(cats);
+      setNotes(allNotes);
+      notify(`بازیابی انجام شد: ${importedNotes} یادداشت و ${importedCategories} دسته اضافه شد.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'خطا در خواندن فایل بکاپ JSON');
     }
-    setDlProgress(null);
-    setBusyStage(null);
-    setFileProgress(null);
+  };
+
+  const handleToggleTaskFromHub = async (noteId: string, taskId: string) => {
+    const target = notes.find((n) => n.id === noteId);
+    if (!target) return;
+    const nextItems = target.actionItems.map((a) => (a.id === taskId ? { ...a, done: !a.done } : a));
+    await handleUpdateNote({ ...target, actionItems: nextItems, updatedAt: Date.now() });
+  };
+
+  const handleDeleteTaskFromHub = async (noteId: string, taskId: string) => {
+    const target = notes.find((n) => n.id === noteId);
+    if (!target) return;
+    const nextItems = target.actionItems.filter((a) => a.id !== taskId);
+    await handleUpdateNote({ ...target, actionItems: nextItems, updatedAt: Date.now() });
+  };
+
+  const handleAddStandaloneTask = async (taskText: string) => {
+    const now = Date.now();
+    const note: VoiceNote = {
+      id: `note-task-${now}`,
+      title: taskText.slice(0, 50),
+      text: taskText,
+      words: [],
+      categoryId: 'tasks',
+      manualCategory: true,
+      confidence: 1,
+      matchedKeywords: ['کار سریع'],
+      tags: ['کار'],
+      actionItems: [{ id: `act-${now}`, text: taskText, done: false }],
+      language: 'fa',
+      durationSec: 0,
+      source: 'text',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await saveNote(note);
+    setNotes((prev) => [note, ...prev]);
+    notify('کار جدید ثبت شد.');
   };
 
   const handleQuickTextSubmit = async (e: React.FormEvent) => {
@@ -552,10 +716,11 @@ export default function App() {
 
   // Counts & filtered list
   const countsByCategory = useMemo(() => {
-    const map: Record<string, number> = { all: notes.length, pinned: 0 };
+    const map: Record<string, number> = { all: notes.length, pinned: 0, pendingTasks: 0 };
     for (const n of notes) {
       if (n.pinned) map.pinned++;
       map[n.categoryId] = (map[n.categoryId] || 0) + 1;
+      map.pendingTasks += n.actionItems.filter((a) => !a.done).length;
     }
     return map;
   }, [notes]);
@@ -727,6 +892,20 @@ export default function App() {
               </span>
               <span className="nav-count">{countsByCategory.pinned || 0}</span>
             </button>
+
+            <button
+              className={`nav-item ${selectedFilter === 'tasks' ? 'active' : ''}`}
+              onClick={() => {
+                setSelectedFilter('tasks');
+                setSidebarOpen(false);
+              }}
+            >
+              <span className="nav-item-main">
+                <CheckSquare size={16} />
+                <span className="nav-item-name">کارهای من (To-Do)</span>
+              </span>
+              <span className="nav-count">{countsByCategory.pendingTasks || 0}</span>
+            </button>
           </div>
 
           <div className="nav-section">
@@ -824,6 +1003,24 @@ export default function App() {
                 <span>خروجی JSON</span>
               </span>
             </button>
+
+            <button className="nav-item" onClick={() => backupInputRef.current?.click()}>
+              <span className="nav-item-main">
+                <Upload size={16} />
+                <span>بازیابی بکاپ JSON</span>
+              </span>
+            </button>
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleImportBackup(f);
+                e.target.value = '';
+              }}
+            />
 
             <button
               className="nav-item"
@@ -1044,6 +1241,18 @@ export default function App() {
               </>
             )}
 
+            {/* Multi-file merge option */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <label className="merge-toggle">
+                <input
+                  type="checkbox"
+                  checked={mergeMultiFiles}
+                  onChange={(e) => setMergeMultiFiles(e.target.checked)}
+                />
+                <span>ادغام چند فایل انتخابی در یک یادداشت واحد (مناسب برای چند ویس جلسه یا صفحات یک کتاب)</span>
+              </label>
+            </div>
+
             {/* Quick Text Input for instant categorization test */}
             {showQuickText && (
               <form className="quick-text-box" onSubmit={handleQuickTextSubmit}>
@@ -1115,184 +1324,253 @@ export default function App() {
             )}
           </section>
 
-          {/* Search, Sort & Actions Toolbar */}
-          <section className="toolbar">
-            <div className="search-wrap">
-              <Search size={16} />
-              <input
-                className="search-input"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="جستجو در عنوان، متن ویس‌ها و برچسب‌ها..."
-              />
-            </div>
-
-            <select
-              className="select-box"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'longest')}
-              aria-label="مرتب‌سازی"
-            >
-              <option value="newest">جدیدترین</option>
-              <option value="oldest">قدیمی‌ترین</option>
-              <option value="longest">طولانی‌ترین متن</option>
-            </select>
-
-            {notes.length > 0 && (
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={handleRecategorizeAll}
-                disabled={!!busyStage}
-                title="اجرای مجدد قوانین دسته‌بندی روی همه یادداشت‌ها"
-              >
-                <RefreshCw size={14} />
-                دسته‌بندی مجدد همه
-              </button>
-            )}
-          </section>
-
-          {/* Notes Grid */}
-          {filteredNotes.length === 0 ? (
-            <div className="empty-state">
-              <AudioLines size={38} strokeWidth={1.6} color="var(--accent)" />
-              <h3>
-                {notes.length === 0
-                  ? 'هنوز ویسی تبدیل نکرده‌اید'
-                  : 'یادداشتی با این فیلتر یا جستجو پیدا نشد'}
-              </h3>
-              <p style={{ margin: 0, maxWidth: 440, fontSize: 13.5 }}>
-                {notes.length === 0
-                  ? 'یک ویس زنده ضبط کنید یا فایل‌های ویس تلگرام (.ogg / .mp3 / .wav) را اینجا بکشید تا خودکار به متن تبدیل و در دسته‌های موضوعی مرتب شوند.'
-                  : 'عبارت جستجو را تغییر دهید یا دسته «همه یادداشت‌ها» را انتخاب کنید.'}
-              </p>
-            </div>
+          {selectedFilter === 'tasks' ? (
+            <TasksHub
+              notes={notes}
+              categories={categories}
+              onToggleTask={handleToggleTaskFromHub}
+              onDeleteTask={handleDeleteTaskFromHub}
+              onAddStandaloneTask={handleAddStandaloneTask}
+              onOpenNote={(id) => setActiveNoteId(id)}
+            />
           ) : (
-            <section className="notes-grid">
-              {filteredNotes.map((note) => {
-                const cat = categoryMap.get(note.categoryId);
-                const dateStr = new Intl.DateTimeFormat('fa-IR', {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }).format(note.createdAt);
+            <>
+              {/* Search, Sort & Actions Toolbar */}
+              <section className="toolbar" ref={notesSectionRef}>
+                <div className="search-wrap">
+                  <Search size={16} />
+                  <input
+                    className="search-input"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="جستجو در عنوان، متن ویس‌ها و برچسب‌ها..."
+                  />
+                </div>
 
-                return (
-                  <article
-                    key={note.id}
-                    className="note-card"
-                    onClick={() => setActiveNoteId(note.id)}
+                <select
+                  className="select-box"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'longest')}
+                  aria-label="مرتب‌سازی"
+                >
+                  <option value="newest">جدیدترین</option>
+                  <option value="oldest">قدیمی‌ترین</option>
+                  <option value="longest">طولانی‌ترین متن</option>
+                </select>
+
+                {notes.length > 0 && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleRecategorizeAll}
+                    disabled={!!busyStage}
+                    title="اجرای مجدد قوانین دسته‌بندی روی همه یادداشت‌ها"
                   >
-                    <div className="note-card-top">
-                      <span
-                        className="cat-badge"
-                        style={
-                          cat
-                            ? { background: `${cat.color}18`, color: cat.color, borderColor: `${cat.color}38` }
-                            : undefined
-                        }
+                    <RefreshCw size={14} />
+                    دسته‌بندی مجدد همه
+                  </button>
+                )}
+              </section>
+
+              {/* Notes Grid */}
+              {filteredNotes.length === 0 ? (
+                <div className="empty-state">
+                  <AudioLines size={38} strokeWidth={1.6} color="var(--accent)" />
+                  <h3>
+                    {notes.length === 0
+                      ? 'هنوز ویسی تبدیل نکرده‌اید'
+                      : 'یادداشتی با این فیلتر یا جستجو پیدا نشد'}
+                  </h3>
+                  <p style={{ margin: 0, maxWidth: 440, fontSize: 13.5 }}>
+                    {notes.length === 0
+                      ? 'یک ویس زنده ضبط کنید یا فایل‌های ویس تلگرام (.ogg / .mp3 / .wav) و عکس/PDF را اینجا بکشید تا خودکار به متن تبدیل و در دسته‌های موضوعی مرتب شوند.'
+                      : 'عبارت جستجو را تغییر دهید یا دسته «همه یادداشت‌ها» را انتخاب کنید.'}
+                  </p>
+                </div>
+              ) : (
+                <section className="notes-grid">
+                  {filteredNotes.map((note) => {
+                    const cat = categoryMap.get(note.categoryId);
+                    const dateStr = new Intl.DateTimeFormat('fa-IR', {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }).format(note.createdAt);
+
+                    return (
+                      <article
+                        key={note.id}
+                        className="note-card"
+                        onClick={() => setActiveNoteId(note.id)}
                       >
-                        {cat ? `${cat.icon} ${cat.name}` : note.categoryId}
-                      </span>
-
-                      <div className="note-actions" onClick={(e) => e.stopPropagation()}>
-                        {(note.subtitles?.length || note.words.length > 0) && (
-                          <button
-                            className="icon-btn-xs"
-                            title="دانلود زیرنویس SRT"
-                            onClick={() => {
-                              const list = note.subtitles?.length
-                                ? note.subtitles
-                                : buildSubtitleCues(note.words, note.durationSec);
-                              if (!list.length) return;
-                              const fname = (note.fileName ? note.fileName.replace(/\.[^.]+$/, '') : note.title)
-                                .replace(/[\\/:*?"<>|]/g, '_')
-                                .slice(0, 40);
-                              downloadBlob(cuesToSrt(list), `${fname}.srt`, 'application/x-subrip;charset=utf-8');
-                              notify('فایل زیرنویس SRT دانلود شد.');
-                            }}
+                        <div className="note-card-top">
+                          <span
+                            className="cat-badge"
+                            style={
+                              cat
+                                ? { background: `${cat.color}18`, color: cat.color, borderColor: `${cat.color}38` }
+                                : undefined
+                            }
                           >
-                            <Subtitles size={14} color="var(--accent)" />
-                          </button>
-                        )}
-                        <button
-                          className="icon-btn-xs"
-                          title="پین کردن"
-                          style={{ color: note.pinned ? 'var(--accent)' : undefined, opacity: note.pinned ? 1 : undefined }}
-                          onClick={() => handleUpdateNote({ ...note, pinned: !note.pinned, updatedAt: Date.now() })}
-                        >
-                          <Pin size={14} />
-                        </button>
-                        <button
-                          className="icon-btn-xs"
-                          title="کپی متن"
-                          onClick={async () => {
-                            await navigator.clipboard.writeText(note.text);
-                            notify('متن در کلیپ‌بورد کپی شد.');
-                          }}
-                        >
-                          <Copy size={14} />
-                        </button>
-                        <button
-                          className="icon-btn-xs"
-                          title="حذف"
-                          onClick={() => handleDeleteNote(note.id)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
+                            {cat ? `${cat.icon} ${cat.name}` : note.categoryId}
+                          </span>
 
-                    <h3 className="note-card-title">{note.title}</h3>
-                    <p className="note-card-text">{note.text}</p>
+                          <div className="note-actions" onClick={(e) => e.stopPropagation()}>
+                            {(note.subtitles?.length || note.words.length > 0) && (
+                              <button
+                                className="icon-btn-xs"
+                                title="دانلود زیرنویس SRT"
+                                onClick={() => {
+                                  const list = note.subtitles?.length
+                                    ? note.subtitles
+                                    : buildSubtitleCues(note.words, note.durationSec);
+                                  if (!list.length) return;
+                                  const fname = (note.fileName ? note.fileName.replace(/\.[^.]+$/, '') : note.title)
+                                    .replace(/[\\/:*?"<>|]/g, '_')
+                                    .slice(0, 40);
+                                  downloadBlob(cuesToSrt(list), `${fname}.srt`, 'application/x-subrip;charset=utf-8');
+                                  notify('فایل زیرنویس SRT دانلود شد.');
+                                }}
+                              >
+                                <Subtitles size={14} color="var(--accent)" />
+                              </button>
+                            )}
+                            <button
+                              className="icon-btn-xs"
+                              title="پین کردن"
+                              style={{ color: note.pinned ? 'var(--accent)' : undefined, opacity: note.pinned ? 1 : undefined }}
+                              onClick={() => handleUpdateNote({ ...note, pinned: !note.pinned, updatedAt: Date.now() })}
+                            >
+                              <Pin size={14} />
+                            </button>
+                            <button
+                              className="icon-btn-xs"
+                              title="کپی متن"
+                              onClick={async () => {
+                                await navigator.clipboard.writeText(note.text);
+                                notify('متن در کلیپ‌بورد کپی شد.');
+                              }}
+                            >
+                              <Copy size={14} />
+                            </button>
+                            <button
+                              className="icon-btn-xs"
+                              title="حذف"
+                              onClick={() => handleDeleteNote(note.id)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
 
-                    {note.tags.length > 0 && (
-                      <div className="note-tags">
-                        {note.tags.map((t) => (
-                          <span key={t} className="tag-pill">
-                            #{t}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                        <h3 className="note-card-title">{note.title}</h3>
+                        <p className="note-card-text">{note.text}</p>
 
-                    <div className="note-card-footer">
-                      <div className="note-meta">
-                        <span>{dateStr}</span>
-                        {note.source === 'ocr' && (
-                          <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
-                            <ScanText size={12} />
-                            خط‌خوان OCR{note.ocrMeta && note.ocrMeta.pageCount > 1 ? ` (${note.ocrMeta.pageCount} ص)` : ''}
-                          </span>
+                        {note.tags.length > 0 && (
+                          <div className="note-tags">
+                            {note.tags.map((t) => (
+                              <span key={t} className="tag-pill">
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
                         )}
-                        {isVideoNote(note) && (
-                          <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
-                            <Film size={12} />
-                            ویدیو + SRT
-                          </span>
-                        )}
-                        {note.durationSec > 0 && (
-                          <span>
-                            <Clock size={12} />
-                            {formatDuration(note.durationSec)}
-                          </span>
-                        )}
-                        {note.actionItems.length > 0 && (
-                          <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
-                            <CheckSquare size={12} />
-                            {note.actionItems.filter((a) => a.done).length}/{note.actionItems.length} کار
-                          </span>
-                        )}
-                      </div>
-                      <span>{getLangLabel(note.language)}</span>
-                    </div>
-                  </article>
-                );
-              })}
-            </section>
+
+                        <div className="note-card-footer">
+                          <div className="note-meta">
+                            <span>{dateStr}</span>
+                            {note.source === 'ocr' && (
+                              <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                                <ScanText size={12} />
+                                خط‌خوان OCR{note.ocrMeta && note.ocrMeta.pageCount > 1 ? ` (${note.ocrMeta.pageCount} ص)` : ''}
+                              </span>
+                            )}
+                            {isVideoNote(note) && (
+                              <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                                <Film size={12} />
+                                ویدیو + SRT
+                              </span>
+                            )}
+                            {note.durationSec > 0 && (
+                              <span>
+                                <Clock size={12} />
+                                {formatDuration(note.durationSec)}
+                              </span>
+                            )}
+                            {note.actionItems.length > 0 && (
+                              <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                                <CheckSquare size={12} />
+                                {note.actionItems.filter((a) => a.done).length}/{note.actionItems.length} کار
+                              </span>
+                            )}
+                          </div>
+                          <span>{getLangLabel(note.language)}</span>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </section>
+              )}
+            </>
           )}
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="bottom-nav" aria-label="ناوبری موبایل">
+        <button
+          type="button"
+          className={`bottom-nav-btn ${selectedFilter !== 'tasks' && studioMode === 'voice' ? 'active' : ''}`}
+          onClick={() => {
+            setStudioMode('voice');
+            if (selectedFilter === 'tasks') setSelectedFilter('all');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        >
+          <Mic size={19} />
+          <span>ویس و فیلم</span>
+        </button>
+
+        <button
+          type="button"
+          className={`bottom-nav-btn ${selectedFilter !== 'tasks' && studioMode === 'ocr' ? 'active' : ''}`}
+          onClick={() => {
+            setStudioMode('ocr');
+            if (selectedFilter === 'tasks') setSelectedFilter('all');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        >
+          <ScanText size={19} />
+          <span>اسکن OCR</span>
+        </button>
+
+        <button
+          type="button"
+          className={`bottom-nav-btn ${selectedFilter !== 'tasks' ? '' : ''}`}
+          onClick={() => {
+            if (selectedFilter === 'tasks') setSelectedFilter('all');
+            setTimeout(() => notesSectionRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+          }}
+        >
+          <FileText size={19} />
+          <span>یادداشت‌ها</span>
+        </button>
+
+        <button
+          type="button"
+          className={`bottom-nav-btn ${selectedFilter === 'tasks' ? 'active' : ''}`}
+          onClick={() => {
+            setSelectedFilter('tasks');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        >
+          <CheckSquare size={19} />
+          <span>کارها</span>
+          {(countsByCategory.pendingTasks || 0) > 0 && (
+            <span className="bottom-nav-badge">{countsByCategory.pendingTasks}</span>
+          )}
+        </button>
+      </nav>
 
       {/* Modals */}
       {activeNote && (

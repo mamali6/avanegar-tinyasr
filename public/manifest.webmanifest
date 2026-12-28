@@ -1,7 +1,7 @@
 {
-  "name": "آوانگار — تبدیل ویس به متن و دسته‌بندی هوشمند",
+  "name": "آوانگار — تبدیل ویس، فیلم و عکس به متن فارسی",
   "short_name": "آوانگار",
-  "description": "تبدیل آفلاین ویس به متن فارسی و ۷۵ زبان با TinyASR تلگرام و دسته‌بندی خودکار یادداشت‌ها",
+  "description": "تبدیل آفلاین ویس و فیلم به متن و زیرنویس SRT با TinyASR و خواندن عکس و PDF فارسی با خط‌خوان OCR + دسته‌بندی هوشمند",
   "lang": "fa",
   "dir": "rtl",
   "start_url": "/",
@@ -10,6 +10,36 @@
   "orientation": "portrait-primary",
   "background_color": "#0b101b",
   "theme_color": "#2563eb",
+  "share_target": {
+    "action": "/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "media",
+          "accept": [
+            "audio/*",
+            "video/*",
+            "image/*",
+            "application/pdf",
+            ".ogg",
+            ".oga",
+            ".opus",
+            ".mp3",
+            ".wav",
+            ".m4a",
+            ".mp4",
+            ".mov",
+            ".pdf"
+          ]
+        }
+      ]
+    }
+  },
   "icons": [
     {
       "src": "/icons/icon-192.png",

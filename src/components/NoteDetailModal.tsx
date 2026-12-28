@@ -1,28 +1,40 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
+  FileText,
   Film,
+  Merge,
   Pin,
   Plus,
   RefreshCw,
+  Scissors,
   Sparkles,
   Subtitles,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { getLangLabel } from '../engine/models';
 import {
   buildSubtitleCues,
+  buildSubtitleCuesForPreset,
   cuesToSrt,
   cuesToTimestampedText,
   cuesToVtt,
   formatSrtTime,
   isVideoNote,
+  mergeSubtitleCueWithNext,
+  shiftSubtitleCues,
+  splitSubtitleCue,
   type SubtitleCue,
+  type SubtitlePreset,
 } from '../subtitles/srt';
 import type { ActionItem, Category, VoiceNote } from '../types';
+import { createNoteDocxBlob } from '../utils/docxExport';
+import { virastarPersian } from '../utils/persianVirastar';
 
 interface Props {
   note: VoiceNote;
@@ -34,14 +46,17 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-function downloadTextFile(content: string, filename: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
+function downloadBlobFile(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadTextFile(content: string, filename: string, mime: string) {
+  downloadBlobFile(new Blob([content], { type: mime }), filename);
 }
 
 export const NoteDetailModal: React.FC<Props> = ({
@@ -55,6 +70,8 @@ export const NoteDetailModal: React.FC<Props> = ({
 }) => {
   const isVideo = isVideoNote(note);
   const isImage = note.source === 'ocr' && !!note.audioMime?.startsWith('image/');
+  const hasOcrLines = !!(note.ocrLines && note.ocrLines.length > 0);
+
   const cues: SubtitleCue[] = useMemo(() => {
     if (note.subtitles && note.subtitles.length > 0) return note.subtitles;
     return buildSubtitleCues(note.words, note.durationSec);
@@ -64,14 +81,18 @@ export const NoteDetailModal: React.FC<Props> = ({
 
   const [title, setTitle] = useState(note.title);
   const [text, setText] = useState(note.text);
-  const [activeTab, setActiveTab] = useState<'srt' | 'words' | 'edit'>(() => {
-    if (isVideo && hasSubtitles) return 'srt';
+  const [srtPreset, setSrtPreset] = useState<SubtitlePreset>('standard');
+  const [activeTab, setActiveTab] = useState<'srt' | 'ocr' | 'words' | 'edit'>(() => {
+    if (hasOcrLines) return 'ocr';
     if (hasSubtitles) return 'srt';
     if (note.words.length > 0) return 'words';
     return 'edit';
   });
+
   const [editingCueId, setEditingCueId] = useState<number | null>(null);
   const [editingCueText, setEditingCueText] = useState('');
+  const [editingOcrIdx, setEditingOcrIdx] = useState<number | null>(null);
+  const [editingOcrText, setEditingOcrText] = useState('');
   const [newTask, setNewTask] = useState('');
   const [copied, setCopied] = useState(false);
   const [busyRecat, setBusyRecat] = useState(false);
@@ -120,7 +141,8 @@ export const NoteDetailModal: React.FC<Props> = ({
     return cues.find((c) => currentTime >= c.start - 0.05 && currentTime <= c.end + 0.1) || null;
   }, [cues, currentTime]);
 
-  const baseFileName = (note.fileName ? note.fileName.replace(/\.[^.]+$/, '') : note.title || 'subtitle')
+  const cat = categories.find((c) => c.id === note.categoryId);
+  const baseFileName = (note.fileName ? note.fileName.replace(/\.[^.]+$/, '') : note.title || 'avanegar')
     .replace(/[\\/:*?"<>|]/g, '_')
     .slice(0, 48);
 
@@ -134,13 +156,33 @@ export const NoteDetailModal: React.FC<Props> = ({
     onNotify('تغییرات یادداشت ذخیره شد.');
   };
 
-  const handleSaveCueEdit = (cueId: number) => {
-    const clean = editingCueText.trim();
-    if (!clean) {
-      setEditingCueId(null);
-      return;
-    }
-    const nextCues = cues.map((c) => (c.id === cueId ? { ...c, text: clean } : c));
+  const handleVirastar = () => {
+    const cleaned = virastarPersian(text);
+    const cleanedSubtitles = cues.length
+      ? cues.map((c) => ({ ...c, text: virastarPersian(c.text) }))
+      : note.subtitles;
+    const cleanedOcr = note.ocrLines?.map((l) => ({ ...l, text: virastarPersian(l.text) }));
+
+    setText(cleaned);
+    onUpdate({
+      ...note,
+      title: virastarPersian(title),
+      text: cleaned,
+      subtitles: cleanedSubtitles,
+      ocrLines: cleanedOcr,
+      updatedAt: Date.now(),
+    });
+    setTitle(virastarPersian(title));
+    onNotify('ویراستار فارسی (نیم‌فاصله، ی/ک، اعداد و علائم) اعمال شد.');
+  };
+
+  const handleDownloadDocx = () => {
+    const blob = createNoteDocxBlob({ ...note, title, text }, cat ? `${cat.icon} ${cat.name}` : 'عمومی');
+    downloadBlobFile(blob, `${baseFileName}.docx`);
+    onNotify('فایل Word (.docx) دانلود شد.');
+  };
+
+  const commitSubtitles = (nextCues: SubtitleCue[], message?: string) => {
     const joinedText = nextCues.map((c) => c.text).join(' ');
     onUpdate({
       ...note,
@@ -149,17 +191,58 @@ export const NoteDetailModal: React.FC<Props> = ({
       updatedAt: Date.now(),
     });
     setText(joinedText);
+    if (message) onNotify(message);
+  };
+
+  const handlePresetChange = (preset: SubtitlePreset) => {
+    setSrtPreset(preset);
+    if (!note.words.length) return;
+    const next = buildSubtitleCuesForPreset(note.words, note.durationSec, preset);
+    onUpdate({ ...note, subtitles: next, updatedAt: Date.now() });
+    onNotify(preset === 'reels' ? 'زیرنویس به حالت کوتاه ریلز/شورتس تبدیل شد.' : 'زیرنویس به حالت استاندارد فیلم/یوتیوب تبدیل شد.');
+  };
+
+  const handleShiftCues = (delta: number) => {
+    const next = shiftSubtitleCues(cues, delta);
+    onUpdate({ ...note, subtitles: next, updatedAt: Date.now() });
+    onNotify(`زمان‌بندی زیرنویس ${delta > 0 ? `+${delta}` : delta} ثانیه جابه‌جا شد.`);
+  };
+
+  const handleSaveCueEdit = (cueId: number) => {
+    const clean = editingCueText.trim();
+    if (!clean) {
+      setEditingCueId(null);
+      return;
+    }
+    const nextCues = cues.map((c) => (c.id === cueId ? { ...c, text: clean } : c));
+    commitSubtitles(nextCues, 'متن زیرنویس ویرایش و ذخیره شد.');
     setEditingCueId(null);
-    onNotify('متن زیرنویس ویرایش و ذخیره شد.');
+  };
+
+  const handleSaveOcrLineEdit = (idx: number) => {
+    if (!note.ocrLines) return;
+    const clean = editingOcrText.trim();
+    if (!clean) {
+      setEditingOcrIdx(null);
+      return;
+    }
+    const nextLines = note.ocrLines.map((l, i) => (i === idx ? { ...l, text: clean, unsure: false } : l));
+    const joined = nextLines.map((l) => l.text).join('\n');
+    const unsureCount = nextLines.filter((l) => l.unsure).length;
+    setText(joined);
+    onUpdate({
+      ...note,
+      ocrLines: nextLines,
+      ocrMeta: note.ocrMeta ? { ...note.ocrMeta, unsureLines: unsureCount } : undefined,
+      text: joined,
+      updatedAt: Date.now(),
+    });
+    setEditingOcrIdx(null);
+    onNotify('خط OCR اصلاح شد.');
   };
 
   const handleCategoryChange = (catId: string) => {
-    onUpdate({
-      ...note,
-      categoryId: catId,
-      manualCategory: true,
-      updatedAt: Date.now(),
-    });
+    onUpdate({ ...note, categoryId: catId, manualCategory: true, updatedAt: Date.now() });
   };
 
   const toggleAction = (id: string) => {
@@ -175,11 +258,7 @@ export const NoteDetailModal: React.FC<Props> = ({
   const addAction = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTask.trim()) return;
-    const item: ActionItem = {
-      id: `manual-${Date.now()}`,
-      text: newTask.trim(),
-      done: false,
-    };
+    const item: ActionItem = { id: `manual-${Date.now()}`, text: newTask.trim(), done: false };
     onUpdate({ ...note, actionItems: [...note.actionItems, item], updatedAt: Date.now() });
     setNewTask('');
   };
@@ -232,7 +311,6 @@ export const NoteDetailModal: React.FC<Props> = ({
     }
   };
 
-  const cat = categories.find((c) => c.id === note.categoryId);
   const dateStr = new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium', timeStyle: 'short' }).format(note.createdAt);
 
   return (
@@ -254,11 +332,7 @@ export const NoteDetailModal: React.FC<Props> = ({
                 ویدیو
               </span>
             )}
-            {note.source === 'ocr' && (
-              <span className="tag-pill">
-                📄 خط‌خوان OCR
-              </span>
-            )}
+            {note.source === 'ocr' && <span className="tag-pill">📄 خط‌خوان OCR</span>}
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>{dateStr}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -281,7 +355,7 @@ export const NoteDetailModal: React.FC<Props> = ({
         </div>
 
         <div className="modal-body">
-          {/* Title & Category Controls */}
+          {/* Title & Category */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end' }}>
             <div className="field">
               <label>عنوان یادداشت</label>
@@ -312,7 +386,7 @@ export const NoteDetailModal: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Metadata & Re-categorize */}
+          {/* Metadata & Quick Tools (Virastar, DOCX, Re-categorize) */}
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div className="note-tags">
               <span className="tag-pill">زبان: {getLangLabel(note.language)}</span>
@@ -323,24 +397,28 @@ export const NoteDetailModal: React.FC<Props> = ({
                 </span>
               )}
               {note.ocrMeta && note.ocrMeta.unsureLines > 0 && (
-                <span className="tag-pill" style={{ color: 'var(--warn)' }}>
-                  {note.ocrMeta.unsureLines} خط نیازمند بازبینی
+                <span className="tag-pill" style={{ color: 'var(--warn)', borderColor: 'var(--warn)' }}>
+                  {note.ocrMeta.unsureLines} خط مشکوک
                 </span>
               )}
               {hasSubtitles && <span className="tag-pill">{cues.length} خط زیرنویس</span>}
-              {note.rtf && note.rtf > 0 && (
-                <span className="tag-pill">سرعت تبدیل: {(1 / note.rtf).toFixed(1)}×</span>
-              )}
-              {note.matchedKeywords.length > 0 && (
-                <span className="tag-pill">
-                  تشخیص از: {note.matchedKeywords.slice(0, 3).join('، ')} ({Math.round(note.confidence * 100)}٪)
-                </span>
-              )}
+              {note.rtf && note.rtf > 0 && <span className="tag-pill">سرعت: {(1 / note.rtf).toFixed(1)}×</span>}
             </div>
-            <button className="btn btn-secondary btn-sm" onClick={handleRecat} disabled={busyRecat}>
-              {busyRecat ? <RefreshCw size={14} /> : <Sparkles size={14} />}
-              دسته‌بندی مجدد هوشمند
-            </button>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleVirastar} title="اصلاح نیم‌فاصله، ی/ک، اعداد و علائم فارسی">
+                <Wand2 size={14} color="var(--accent)" />
+                ویراستار فارسی
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadDocx} title="خروجی فایل Word">
+                <FileText size={14} />
+                دانلود Word
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleRecat} disabled={busyRecat}>
+                {busyRecat ? <RefreshCw size={14} /> : <Sparkles size={14} />}
+                دسته‌بندی مجدد
+              </button>
+            </div>
           </div>
 
           {note.summary && (
@@ -414,33 +492,82 @@ export const NoteDetailModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* SRT Export Bar */}
+          {/* SRT Pro Studio Bar */}
           {hasSubtitles && (
-            <div className="srt-export-bar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13 }}>
-                <Subtitles size={17} color="var(--accent)" />
-                خروجی زیرنویس استاندارد
+            <div className="srt-export-bar" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13 }}>
+                  <Subtitles size={17} color="var(--accent)" />
+                  استودیو زیرنویس استاندارد
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={handleDownloadSrt}>
+                    <Download size={14} />
+                    دانلود SRT
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadVtt}>
+                    <Download size={14} />
+                    دانلود VTT
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={handleCopyTimestamped}>
+                    <Copy size={14} />
+                    کپی زمان‌دار
+                  </button>
+                </div>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                <button type="button" className="btn btn-primary btn-sm" onClick={handleDownloadSrt}>
-                  <Download size={14} />
-                  دانلود SRT
-                </button>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadVtt}>
-                  <Download size={14} />
-                  دانلود VTT
-                </button>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={handleCopyTimestamped}>
-                  <Copy size={14} />
-                  کپی با زمان‌بندی
-                </button>
+
+              <div className="srt-pro-controls">
+                {note.words.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 700 }}>فرمت خط‌ها:</span>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${srtPreset === 'standard' ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => handlePresetChange('standard')}
+                    >
+                      فیلم / یوتیوب
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${srtPreset === 'reels' ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => handlePresetChange('reels')}
+                    >
+                      کوتاه (ریلز / شورتس)
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 700 }}>شیفت زمان:</span>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleShiftCues(-0.5)} dir="ltr">
+                    -0.5s
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleShiftCues(-0.1)} dir="ltr">
+                    -0.1s
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleShiftCues(0.1)} dir="ltr">
+                    +0.1s
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleShiftCues(0.5)} dir="ltr">
+                    +0.5s
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
-          {/* Transcript / Subtitle Tabs */}
+          {/* Transcript / Subtitle / OCR Lines Tabs */}
           <div className="field">
             <div className="tabs-row">
+              {hasOcrLines && (
+                <button
+                  type="button"
+                  className={`tab-btn ${activeTab === 'ocr' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('ocr')}
+                >
+                  خطوط OCR ({note.ocrLines!.length})
+                </button>
+              )}
               {hasSubtitles && (
                 <button
                   type="button"
@@ -468,7 +595,60 @@ export const NoteDetailModal: React.FC<Props> = ({
               </button>
             </div>
 
-            {activeTab === 'srt' && hasSubtitles ? (
+            {activeTab === 'ocr' && hasOcrLines ? (
+              <div className="subtitle-list">
+                {note.ocrLines!.map((line, idx) => {
+                  const isEditing = editingOcrIdx === idx;
+                  return (
+                    <div
+                      key={idx}
+                      className={`subtitle-row ${line.unsure ? 'ocr-unsure' : ''}`}
+                      onClick={() => {
+                        if (!isEditing) {
+                          setEditingOcrIdx(idx);
+                          setEditingOcrText(line.text);
+                        }
+                      }}
+                    >
+                      <div className="subtitle-row-meta">
+                        <span className="subtitle-index">
+                          خط #{idx + 1}
+                          {note.ocrMeta && note.ocrMeta.pageCount > 1 ? ` (صفحه ${line.page})` : ''}
+                        </span>
+                        {line.unsure && (
+                          <span className="unsure-badge">
+                            <AlertTriangle size={12} />
+                            نیاز به بازبینی ({Math.round(line.conf * 100)}٪)
+                          </span>
+                        )}
+                        {!isEditing && (
+                          <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>برای ویرایش کلیک کنید</span>
+                        )}
+                      </div>
+                      {isEditing ? (
+                        <div style={{ display: 'flex', gap: 6, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
+                          <input
+                            className="input-box"
+                            value={editingOcrText}
+                            onChange={(e) => setEditingOcrText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveOcrLineEdit(idx);
+                              if (e.key === 'Escape') setEditingOcrIdx(null);
+                            }}
+                            autoFocus
+                          />
+                          <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSaveOcrLineEdit(idx)}>
+                            ذخیره
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="subtitle-row-text">{line.text}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : activeTab === 'srt' && hasSubtitles ? (
               <div className="subtitle-list">
                 {cues.map((cue, idx) => {
                   const isActive = activeCue?.id === cue.id;
@@ -485,26 +665,46 @@ export const NoteDetailModal: React.FC<Props> = ({
                           {formatSrtTime(cue.start)} → {formatSrtTime(cue.end)}
                         </span>
                         {!isEditing && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ padding: '2px 8px', fontSize: 11.5 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingCueId(cue.id);
-                              setEditingCueText(cue.text);
-                            }}
-                          >
-                            ویرایش
-                          </button>
+                          <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
+                            {cue.text.trim().split(/\s+/).length >= 2 && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ padding: '2px 6px', fontSize: 11 }}
+                                title="شکستن این خط به دو خط"
+                                onClick={() => commitSubtitles(splitSubtitleCue(cues, idx), 'خط زیرنویس به دو خط تقسیم شد.')}
+                              >
+                                <Scissors size={12} />
+                              </button>
+                            )}
+                            {idx < cues.length - 1 && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ padding: '2px 6px', fontSize: 11 }}
+                                title="ادغام با خط بعدی"
+                                onClick={() => commitSubtitles(mergeSubtitleCueWithNext(cues, idx), 'با خط بعدی ادغام شد.')}
+                              >
+                                <Merge size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ padding: '2px 8px', fontSize: 11.5 }}
+                              onClick={() => {
+                                setEditingCueId(cue.id);
+                                setEditingCueText(cue.text);
+                              }}
+                            >
+                              ویرایش
+                            </button>
+                          </div>
                         )}
                       </div>
 
                       {isEditing ? (
-                        <div
-                          style={{ display: 'flex', gap: 6, marginTop: 6 }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
+                        <div style={{ display: 'flex', gap: 6, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
                           <input
                             className="input-box"
                             value={editingCueText}
@@ -515,11 +715,7 @@ export const NoteDetailModal: React.FC<Props> = ({
                             }}
                             autoFocus
                           />
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => handleSaveCueEdit(cue.id)}
-                          >
+                          <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSaveCueEdit(cue.id)}>
                             ذخیره
                           </button>
                         </div>

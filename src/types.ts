@@ -28,12 +28,20 @@ export interface SubtitleCueData {
   text: string;
 }
 
+export interface OcrLineData {
+  text: string;
+  conf: number;
+  unsure: boolean;
+  page: number;
+}
+
 export interface VoiceNote {
   id: string;
   title: string;
   text: string;
   words: TranscriptWord[];
   subtitles?: SubtitleCueData[];
+  ocrLines?: OcrLineData[];
   categoryId: string;
   manualCategory?: boolean;
   confidence: number;

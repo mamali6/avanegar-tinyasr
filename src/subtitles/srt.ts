@@ -179,6 +179,61 @@ export function cuesToVtt(cues: SubtitleCue[]): string {
   return `WEBVTT\n\n${body}`;
 }
 
+export type SubtitlePreset = 'standard' | 'reels';
+
+export function buildSubtitleCuesForPreset(
+  words: TranscriptWord[],
+  durationSec = 0,
+  preset: SubtitlePreset = 'standard'
+): SubtitleCue[] {
+  if (preset === 'reels') {
+    return buildSubtitleCues(words, durationSec, {
+      maxChars: 26,
+      maxWords: 4,
+      maxCueSec: 2.3,
+      pauseGapSec: 0.55,
+    });
+  }
+  return buildSubtitleCues(words, durationSec);
+}
+
+export function shiftSubtitleCues(cues: SubtitleCue[], deltaSec: number): SubtitleCue[] {
+  return cues.map((c, idx) => {
+    const start = Math.max(0, Number((c.start + deltaSec).toFixed(3)));
+    const end = Math.max(start + 0.2, Number((c.end + deltaSec).toFixed(3)));
+    return { ...c, id: idx + 1, start, end };
+  });
+}
+
+export function mergeSubtitleCueWithNext(cues: SubtitleCue[], index: number): SubtitleCue[] {
+  if (index < 0 || index >= cues.length - 1) return cues;
+  const a = cues[index];
+  const b = cues[index + 1];
+  const merged: SubtitleCue = {
+    id: a.id,
+    start: a.start,
+    end: Math.max(a.end, b.end),
+    text: `${a.text} ${b.text}`.replace(/\s+/g, ' ').trim(),
+  };
+  return [...cues.slice(0, index), merged, ...cues.slice(index + 2)].map((c, idx) => ({ ...c, id: idx + 1 }));
+}
+
+export function splitSubtitleCue(cues: SubtitleCue[], index: number): SubtitleCue[] {
+  if (index < 0 || index >= cues.length) return cues;
+  const cur = cues[index];
+  const parts = cur.text.trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return cues;
+  const midWord = Math.ceil(parts.length / 2);
+  const firstText = parts.slice(0, midWord).join(' ');
+  const secondText = parts.slice(midWord).join(' ');
+  const ratio = firstText.length / Math.max(1, firstText.length + secondText.length);
+  const span = Math.max(0.4, cur.end - cur.start);
+  const splitTime = Number((cur.start + span * ratio).toFixed(3));
+  const first: SubtitleCue = { id: cur.id, start: cur.start, end: Math.max(cur.start + 0.15, splitTime - 0.02), text: firstText };
+  const second: SubtitleCue = { id: cur.id + 1, start: splitTime, end: Math.max(splitTime + 0.15, cur.end), text: secondText };
+  return [...cues.slice(0, index), first, second, ...cues.slice(index + 1)].map((c, idx) => ({ ...c, id: idx + 1 }));
+}
+
 /**
  * Plain human-readable timestamped transcript: [00:05] متن جمله...
  */
