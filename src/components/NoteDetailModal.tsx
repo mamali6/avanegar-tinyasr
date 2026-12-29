@@ -120,11 +120,16 @@ export const NoteDetailModal: React.FC<Props> = ({
   const [translateDl, setTranslateDl] = useState<DownloadProgress | null>(null);
   const [translatedPreview, setTranslatedPreview] = useState<string | null>(null);
 
-  // Hardsub video burn-in state
+  // Hardsub video burn-in state (with optional automatic translate-then-burn!)
   const [hardsubStyle, setHardsubStyle] = useState<HardsubStyle>('box');
   const [hardsubPos, setHardsubPos] = useState<HardsubPosition>('bottom');
   const [hardsubSize, setHardsubSize] = useState<HardsubSize>('md');
+  const [hardsubTranslateMode, setHardsubTranslateMode] = useState<'none' | 'translate' | 'bilingual'>(() =>
+    noteSrcLang !== 'fa' ? 'translate' : 'none'
+  );
+  const [hardsubTargetLang, setHardsubTargetLang] = useState(() => (noteSrcLang === 'fa' ? 'en' : 'fa'));
   const [burning, setBurning] = useState(false);
+  const [burnPhase, setBurnPhase] = useState<string | null>(null);
   const [burnProgress, setBurnProgress] = useState(0);
   const burnAbortRef = useRef<AbortController | null>(null);
 
@@ -247,26 +252,94 @@ export const NoteDetailModal: React.FC<Props> = ({
     if (!note.audioBlob || !cues.length || burning) return;
     setBurning(true);
     setBurnProgress(0);
+    setBurnPhase(null);
     const abort = new AbortController();
     burnAbortRef.current = abort;
     const wl = await acquireWakeLock();
     try {
-      const { blob, ext } = await burnSubtitlesToVideo(note.audioBlob, cues, {
+      let cuesToBurn = cues;
+      const shouldTranslate =
+        hardsubTranslateMode !== 'none' && hardsubTargetLang !== noteSrcLang;
+
+      if (shouldTranslate) {
+        const sourceCues = note.originalSubtitles?.length ? note.originalSubtitles : cues;
+        setBurnPhase('مرحله ۱ از ۲ — آماده‌سازی مدل ترجمه TinyTranslate...');
+        const translatedCues = await tinyTranslateEngine.translateSubtitles(
+          sourceCues,
+          noteSrcLang,
+          hardsubTargetLang,
+          {
+            bilingual: hardsubTranslateMode === 'bilingual',
+            onDownload: (p) => setTranslateDl(p),
+            onProgress: (done, total) => {
+              setTranslateDl(null);
+              setBurnPhase(`مرحله ۱ از ۲ — ترجمه زیرنویس: خط ${done} از ${total}...`);
+              setBurnProgress((done / Math.max(1, total)) * 0.4);
+            },
+          }
+        );
+        setTranslateDl(null);
+        if (abort.signal.aborted) throw new Error('عملیات لغو شد.');
+
+        cuesToBurn = translatedCues;
+        const joinedText = translatedCues.map((c) => c.text).join(' ');
+        onUpdate({
+          ...note,
+          originalSubtitles: note.originalSubtitles?.length ? note.originalSubtitles : sourceCues,
+          subtitles: translatedCues,
+          text: joinedText,
+          updatedAt: Date.now(),
+        });
+        setText(joinedText);
+      }
+
+      setBurnPhase(shouldTranslate ? 'مرحله ۲ از ۲ — در حال چسباندن زیرنویس روی ویدیو...' : 'در حال چسباندن زیرنویس روی ویدیو...');
+      const { blob, ext } = await burnSubtitlesToVideo(note.audioBlob, cuesToBurn, {
         style: hardsubStyle,
         position: hardsubPos,
         size: hardsubSize,
-        onProgress: (r) => setBurnProgress(r),
+        onProgress: (r) => {
+          setBurnProgress(shouldTranslate ? 0.4 + r * 0.6 : r);
+          setBurnPhase(
+            shouldTranslate
+              ? `مرحله ۲ از ۲ — چسباندن زیرنویس روی ویدیو (${Math.round(r * 100)}٪)...`
+              : `در حال چسباندن زیرنویس روی ویدیو (${Math.round(r * 100)}٪)...`
+          );
+        },
         signal: abort.signal,
       });
-      await downloadBlobSmart(blob, `${baseFileName}-subtitled.${ext}`);
+      const suffix =
+        hardsubTranslateMode === 'bilingual'
+          ? `bilingual-${hardsubTargetLang}`
+          : hardsubTranslateMode === 'translate'
+          ? `sub-${hardsubTargetLang}`
+          : 'subtitled';
+      await downloadBlobSmart(blob, `${baseFileName}-${suffix}.${ext}`);
       onNotify(`ویدیو با زیرنویس چسبیده (${ext.toUpperCase()}) ذخیره شد!`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'خطا در چسباندن زیرنویس روی ویدیو');
     } finally {
       await wl.release();
+      setTranslateDl(null);
+      setBurnPhase(null);
       burnAbortRef.current = null;
       setBurning(false);
     }
+  };
+
+  const handleRestoreOriginalSubtitles = () => {
+    if (!note.originalSubtitles?.length) return;
+    const orig = note.originalSubtitles;
+    const joined = orig.map((c) => c.text).join(' ');
+    onUpdate({
+      ...note,
+      subtitles: orig,
+      originalSubtitles: undefined,
+      text: joined,
+      updatedAt: Date.now(),
+    });
+    setText(joined);
+    onNotify('زیرنویس به زبان اصلی بازگردانده شد.');
   };
 
   const commitSubtitles = (nextCues: SubtitleCue[], message?: string) => {
@@ -436,7 +509,8 @@ export const NoteDetailModal: React.FC<Props> = ({
     setTranslateStatus('در حال آماده‌سازی مترجم زیرنویس...');
     const wl = await acquireWakeLock();
     try {
-      const nextCues = await tinyTranslateEngine.translateSubtitles(cues, noteSrcLang, translateTarget, {
+      const sourceCues = note.originalSubtitles?.length ? note.originalSubtitles : cues;
+      const nextCues = await tinyTranslateEngine.translateSubtitles(sourceCues, noteSrcLang, translateTarget, {
         bilingual: bilingualSrt,
         onDownload: (p) => setTranslateDl(p),
         onProgress: (done, total) => {
@@ -444,8 +518,16 @@ export const NoteDetailModal: React.FC<Props> = ({
           setTranslateStatus(`در حال ترجمه زیرنویس: خط ${done} از ${total}...`);
         },
       });
-      commitSubtitles(
-        nextCues,
+      const joinedText = nextCues.map((c) => c.text).join(' ');
+      onUpdate({
+        ...note,
+        originalSubtitles: note.originalSubtitles?.length ? note.originalSubtitles : sourceCues,
+        subtitles: nextCues,
+        text: joinedText,
+        updatedAt: Date.now(),
+      });
+      setText(joinedText);
+      onNotify(
         bilingualSrt ? 'زیرنویس دوزبانه آماده دانلود SRT است!' : 'زیرنویس با موفقیت ترجمه شد و آماده دانلود SRT است!'
       );
     } catch (err) {
@@ -855,34 +937,85 @@ export const NoteDetailModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Hardsub Burn-in Video Export */}
+              {/* Hardsub Burn-in Video Export (with optional Translate-then-Burn!) */}
               {isVideo && note.audioBlob && (
                 <div className="hardsub-box">
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5 }}>
                       <Clapperboard size={15} color="var(--accent)" />
-                      چسباندن دائمی زیرنویس روی ویدیو (Hardsub آفلاین)
+                      ترجمه و چسباندن دائمی زیرنویس روی ویدیو (Hardsub آفلاین)
                     </div>
-                    {burning ? (
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => burnAbortRef.current?.abort()}
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {note.originalSubtitles && note.originalSubtitles.length > 0 && !burning && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={handleRestoreOriginalSubtitles}
+                          title="برگشت به زیرنویس زبان اصلی قبل از ترجمه"
+                        >
+                          بازگردانی زبان اصلی
+                        </button>
+                      )}
+                      {burning ? (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => burnAbortRef.current?.abort()}
+                        >
+                          لغو ({Math.round(burnProgress * 100)}٪)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={handleBurnSubtitles}
+                          disabled={translating}
+                        >
+                          <Clapperboard size={14} />
+                          {hardsubTranslateMode === 'none'
+                            ? 'ساخت ویدیو با زیرنویس'
+                            : hardsubTranslateMode === 'bilingual'
+                            ? 'ترجمه دوزبانه و چسباندن روی ویدیو'
+                            : 'ترجمه و چسباندن روی ویدیو'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Step 1: Optional Translation before Burning */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <select
+                      className="select-box"
+                      style={{ padding: '5px 9px', fontSize: 12 }}
+                      value={hardsubTranslateMode}
+                      onChange={(e) => setHardsubTranslateMode(e.target.value as 'none' | 'translate' | 'bilingual')}
+                      disabled={burning || translating}
+                      aria-label="حالت ترجمه زیرنویس ویدیو"
+                    >
+                      <option value="none">زیرنویس فعلی (بدون ترجمه)</option>
+                      <option value="translate">ابتدا با TinyTranslate ترجمه کن، بعد بچسبان</option>
+                      <option value="bilingual">زیرنویس دوزبانه بساز (اصلی + ترجمه) و بچسبان</option>
+                    </select>
+
+                    {hardsubTranslateMode !== 'none' && (
+                      <select
+                        className="select-box"
+                        style={{ padding: '5px 9px', fontSize: 12 }}
+                        value={hardsubTargetLang}
+                        onChange={(e) => setHardsubTargetLang(e.target.value)}
+                        disabled={burning || translating}
+                        aria-label="زبان مقصد زیرنویس ویدیو"
                       >
-                        لغو ({Math.round(burnProgress * 100)}٪)
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={handleBurnSubtitles}
-                      >
-                        <Clapperboard size={14} />
-                        ساخت ویدیو با زیرنویس
-                      </button>
+                        {TRANSLATE_LANGS.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            ترجمه به: {l.nameFa} ({l.nativeName})
+                          </option>
+                        ))}
+                      </select>
                     )}
                   </div>
 
+                  {/* Step 2: Subtitle visual style controls */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     <select
                       className="select-box"
@@ -921,6 +1054,17 @@ export const NoteDetailModal: React.FC<Props> = ({
                       <option value="top">موقعیت: بالا</option>
                     </select>
                   </div>
+
+                  {/* Live visual preview of subtitle style */}
+                  <div className="hardsub-preview-stage">
+                    <span className={`hardsub-preview-chip style-${hardsubStyle} size-${hardsubSize}`} dir="auto">
+                      {cues[0]?.text || 'پیش‌نمایش زیرنویس فارسی روی ویدیو'}
+                    </span>
+                  </div>
+
+                  {burnPhase && (
+                    <div style={{ fontSize: 12, color: 'var(--accent)', fontWeight: 700 }}>{burnPhase}</div>
+                  )}
 
                   {burning && (
                     <div className="progress-track">

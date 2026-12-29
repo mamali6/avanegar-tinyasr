@@ -41,6 +41,7 @@ export interface VoiceNote {
   text: string;
   words: TranscriptWord[];
   subtitles?: SubtitleCueData[];
+  originalSubtitles?: SubtitleCueData[];
   ocrLines?: OcrLineData[];
   categoryId: string;
   manualCategory?: boolean;
