@@ -1,24 +1,37 @@
 import React, { useEffect, useState } from 'react';
-import { Cpu, Download, Sparkles, Trash2, X } from 'lucide-react';
+import { Cpu, Download, Lock, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import { tinyASREngine } from '../engine/tinyasrEngine';
 import { MODELS } from '../engine/models';
 import { khatkhanEngine } from '../ocr/khatkhanEngine';
 import { tinyTranslateEngine } from '../translate/tinytranslateEngine';
 import type { AIConfig, DownloadProgress } from '../types';
+import { clearPinLock, hasPinLock, setPinLock } from '../utils/cryptoBackup';
 
 interface Props {
   aiConfig: AIConfig;
   onSaveAI: (cfg: AIConfig) => void;
+  onExportEncryptedBackup: (password: string) => Promise<void>;
+  onPinChanged: (enabled: boolean) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
 
-export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, onNotify }) => {
+export const SettingsModal: React.FC<Props> = ({
+  aiConfig,
+  onSaveAI,
+  onExportEncryptedBackup,
+  onPinChanged,
+  onClose,
+  onNotify,
+}) => {
   const [cfg, setCfg] = useState<AIConfig>(aiConfig);
   const [cachedModels, setCachedModels] = useState<string[]>([]);
   const [ocrCached, setOcrCached] = useState(false);
   const [translateCached, setTranslateCached] = useState(false);
   const [dlProgress, setDlProgress] = useState<DownloadProgress | null>(null);
+  const [pinEnabled, setPinEnabled] = useState(() => hasPinLock());
+  const [newPin, setNewPin] = useState('');
+  const [backupPassword, setBackupPassword] = useState('');
 
   const refreshCache = async () => {
     const [list, hasOcr, hasTr] = await Promise.all([
@@ -86,6 +99,34 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
     onSaveAI(cfg);
     onNotify('تنظیمات ذخیره شد.');
     onClose();
+  };
+
+  const handleSetPin = async () => {
+    if (newPin.trim().length < 4) {
+      onNotify('پین باید حداقل ۴ رقم باشد.');
+      return;
+    }
+    await setPinLock(newPin.trim());
+    setPinEnabled(true);
+    setNewPin('');
+    onPinChanged(true);
+    onNotify('قفل رمز عبور (PIN) فعال شد.');
+  };
+
+  const handleRemovePin = () => {
+    clearPinLock();
+    setPinEnabled(false);
+    onPinChanged(false);
+    onNotify('قفل رمز عبور غیرفعال شد.');
+  };
+
+  const handleEncryptedBackup = async () => {
+    if (backupPassword.length < 4) {
+      onNotify('رمز بکاپ باید حداقل ۴ کاراکتر باشد.');
+      return;
+    }
+    await onExportEncryptedBackup(backupPassword);
+    setBackupPassword('');
   };
 
   return (
@@ -266,6 +307,55 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
                   </div>
                 </>
               )}
+            </div>
+
+            {/* Privacy PIN Lock & AES-256-GCM Encrypted Backup */}
+            <div className="quick-text-box">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                  <ShieldCheck size={18} color="var(--success)" />
+                  امنیت، قفل خصوصی (PIN) و بکاپ رمزگذاری‌شده
+                </div>
+                {pinEnabled && <span className="tag-pill" style={{ color: 'var(--success)' }}>قفل فعال</span>}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="input-box"
+                  style={{ flex: 1, minWidth: 160 }}
+                  type="password"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  placeholder={pinEnabled ? 'تغییر رمز PIN جدید (۴ تا ۸ رقم)' : 'تنظیم رمز PIN (حداقل ۴ رقم)'}
+                />
+                <button type="button" className="btn btn-secondary btn-sm" onClick={handleSetPin}>
+                  <Lock size={14} />
+                  {pinEnabled ? 'تغییر PIN' : 'فعال‌سازی قفل'}
+                </button>
+                {pinEnabled && (
+                  <button type="button" className="btn btn-danger btn-sm" onClick={handleRemovePin}>
+                    حذف قفل
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="input-box"
+                  style={{ flex: 1, minWidth: 160 }}
+                  type="password"
+                  dir="ltr"
+                  value={backupPassword}
+                  onChange={(e) => setBackupPassword(e.target.value)}
+                  placeholder="رمز عبور برای خروجی بکاپ رمزگذاری‌شده (AES-256)"
+                />
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleEncryptedBackup}>
+                  <Download size={14} />
+                  خروجی بکاپ رمزدار
+                </button>
+              </div>
             </div>
           </div>
 

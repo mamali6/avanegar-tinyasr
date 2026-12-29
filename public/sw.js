@@ -1,5 +1,5 @@
 // Offline-First PWA Service Worker + Web Share Target + Cross-Origin Isolation headers
-const APP_CACHE = 'avanegar-app-v8';
+const APP_CACHE = 'avanegar-app-v9';
 const MODEL_CACHE = 'tinyasr-models-v1';
 const OCR_MODEL_CACHE = 'khatkhan-models-v2';
 const TRANSLATE_MODEL_CACHE = 'tinytranslate-models-v1';

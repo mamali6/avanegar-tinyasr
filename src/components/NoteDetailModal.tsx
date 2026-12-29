@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Clapperboard,
   Copy,
   Download,
+  FileDown,
   FileText,
   Film,
   Languages,
@@ -13,12 +15,20 @@ import {
   RefreshCw,
   Scissors,
   Sparkles,
+  Square,
   Subtitles,
   Trash2,
+  Volume2,
   Wand2,
   X,
 } from 'lucide-react';
 import { getLangLabel } from '../engine/models';
+import {
+  burnSubtitlesToVideo,
+  type HardsubPosition,
+  type HardsubSize,
+  type HardsubStyle,
+} from '../subtitles/hardsub';
 import {
   buildSubtitleCues,
   buildSubtitleCuesForPreset,
@@ -37,7 +47,10 @@ import { normalizeTranslateLang, TRANSLATE_LANGS } from '../translate/languages'
 import { tinyTranslateEngine } from '../translate/tinytranslateEngine';
 import type { ActionItem, Category, DownloadProgress, VoiceNote } from '../types';
 import { createNoteDocxBlob } from '../utils/docxExport';
+import { downloadBlobSmart, downloadTextSmart } from '../utils/fileDownload';
+import { exportNoteAsPdf } from '../utils/pdfExport';
 import { virastarPersian } from '../utils/persianVirastar';
+import { isTtsSupported, speakText, stopSpeaking } from '../utils/tts';
 import { acquireWakeLock } from '../utils/wakeLock';
 
 interface Props {
@@ -51,16 +64,11 @@ interface Props {
 }
 
 function downloadBlobFile(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlobSmart(blob, filename).catch(() => {});
 }
 
 function downloadTextFile(content: string, filename: string, mime: string) {
-  downloadBlobFile(new Blob([content], { type: mime }), filename);
+  downloadTextSmart(content, filename, mime).catch(() => {});
 }
 
 export const NoteDetailModal: React.FC<Props> = ({
@@ -111,6 +119,25 @@ export const NoteDetailModal: React.FC<Props> = ({
   const [translateStatus, setTranslateStatus] = useState<string | null>(null);
   const [translateDl, setTranslateDl] = useState<DownloadProgress | null>(null);
   const [translatedPreview, setTranslatedPreview] = useState<string | null>(null);
+
+  // Hardsub video burn-in state
+  const [hardsubStyle, setHardsubStyle] = useState<HardsubStyle>('box');
+  const [hardsubPos, setHardsubPos] = useState<HardsubPosition>('bottom');
+  const [hardsubSize, setHardsubSize] = useState<HardsubSize>('md');
+  const [burning, setBurning] = useState(false);
+  const [burnProgress, setBurnProgress] = useState(0);
+  const burnAbortRef = useRef<AbortController | null>(null);
+
+  // Offline TTS state
+  const [speaking, setSpeaking] = useState(false);
+  const [ttsRate, setTtsRate] = useState(1.0);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+      burnAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     setTitle(note.title);
@@ -192,7 +219,54 @@ export const NoteDetailModal: React.FC<Props> = ({
   const handleDownloadDocx = () => {
     const blob = createNoteDocxBlob({ ...note, title, text }, cat ? `${cat.icon} ${cat.name}` : 'عمومی');
     downloadBlobFile(blob, `${baseFileName}.docx`);
-    onNotify('فایل Word (.docx) دانلود شد.');
+    onNotify('فایل Word (.docx) ذخیره شد.');
+  };
+
+  const handleExportPdf = () => {
+    const ok = exportNoteAsPdf({ ...note, title, text }, cat ? `${cat.icon} ${cat.name}` : 'عمومی');
+    if (ok) onNotify('پنجره ذخیره PDF باز شد.');
+  };
+
+  const handleToggleTts = () => {
+    if (speaking) {
+      stopSpeaking();
+      setSpeaking(false);
+      return;
+    }
+    const ok = speakText(text, note.language || 'fa', ttsRate, {
+      onEnd: () => setSpeaking(false),
+      onError: (msg) => {
+        setSpeaking(false);
+        onNotify(msg);
+      },
+    });
+    if (ok) setSpeaking(true);
+  };
+
+  const handleBurnSubtitles = async () => {
+    if (!note.audioBlob || !cues.length || burning) return;
+    setBurning(true);
+    setBurnProgress(0);
+    const abort = new AbortController();
+    burnAbortRef.current = abort;
+    const wl = await acquireWakeLock();
+    try {
+      const { blob, ext } = await burnSubtitlesToVideo(note.audioBlob, cues, {
+        style: hardsubStyle,
+        position: hardsubPos,
+        size: hardsubSize,
+        onProgress: (r) => setBurnProgress(r),
+        signal: abort.signal,
+      });
+      await downloadBlobSmart(blob, `${baseFileName}-subtitled.${ext}`);
+      onNotify(`ویدیو با زیرنویس چسبیده (${ext.toUpperCase()}) ذخیره شد!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'خطا در چسباندن زیرنویس روی ویدیو');
+    } finally {
+      await wl.release();
+      burnAbortRef.current = null;
+      setBurning(false);
+    }
   };
 
   const commitSubtitles = (nextCues: SubtitleCue[], message?: string) => {
@@ -301,12 +375,9 @@ export const NoteDetailModal: React.FC<Props> = ({
   };
 
   const handleDownloadMedia = () => {
-    if (!mediaUrl) return;
+    if (!note.audioBlob) return;
     const ext = note.fileName?.split('.').pop() || (isVideo ? 'mp4' : 'wav');
-    const a = document.createElement('a');
-    a.href = mediaUrl;
-    a.download = `${baseFileName}.${ext}`;
-    a.click();
+    downloadBlobFile(note.audioBlob, `${baseFileName}.${ext}`);
   };
 
   const handleJumpTo = (sec: number) => {
@@ -482,13 +553,42 @@ export const NoteDetailModal: React.FC<Props> = ({
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {isTtsSupported() && (
+                <>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${speaking ? 'btn-danger' : 'btn-secondary'}`}
+                    onClick={handleToggleTts}
+                    title="خواندن متن با صدا (TTS آفلاین)"
+                  >
+                    {speaking ? <Square size={13} /> : <Volume2 size={14} color="var(--accent)" />}
+                    {speaking ? 'توقف صدا' : 'خوانش صوتی'}
+                  </button>
+                  <select
+                    className="select-box"
+                    style={{ padding: '4px 8px', fontSize: 12 }}
+                    value={ttsRate}
+                    onChange={(e) => setTtsRate(Number(e.target.value))}
+                    aria-label="سرعت خوانش صوتی"
+                  >
+                    <option value={0.8}>0.8×</option>
+                    <option value={1}>1×</option>
+                    <option value={1.25}>1.25×</option>
+                    <option value={1.5}>1.5×</option>
+                  </select>
+                </>
+              )}
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleVirastar} title="اصلاح نیم‌فاصله، ی/ک، اعداد و علائم فارسی">
                 <Wand2 size={14} color="var(--accent)" />
                 ویراستار فارسی
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadDocx} title="خروجی فایل Word">
                 <FileText size={14} />
-                دانلود Word
+                Word
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportPdf} title="خروجی PDF تایپ‌شده فارسی">
+                <FileDown size={14} />
+                PDF
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleRecat} disabled={busyRecat}>
                 {busyRecat ? <RefreshCw size={14} /> : <Sparkles size={14} />}
@@ -754,6 +854,81 @@ export const NoteDetailModal: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Hardsub Burn-in Video Export */}
+              {isVideo && note.audioBlob && (
+                <div className="hardsub-box">
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5 }}>
+                      <Clapperboard size={15} color="var(--accent)" />
+                      چسباندن دائمی زیرنویس روی ویدیو (Hardsub آفلاین)
+                    </div>
+                    {burning ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => burnAbortRef.current?.abort()}
+                      >
+                        لغو ({Math.round(burnProgress * 100)}٪)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={handleBurnSubtitles}
+                      >
+                        <Clapperboard size={14} />
+                        ساخت ویدیو با زیرنویس
+                      </button>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <select
+                      className="select-box"
+                      style={{ padding: '4px 8px', fontSize: 12 }}
+                      value={hardsubStyle}
+                      onChange={(e) => setHardsubStyle(e.target.value as HardsubStyle)}
+                      disabled={burning}
+                      aria-label="استایل زیرنویس"
+                    >
+                      <option value="box">استایل: کادر تیره (کلاسیک)</option>
+                      <option value="cinema">استایل: زرد سینمایی با سایه</option>
+                      <option value="reels">استایل: ریلز مدرن (هایلایت)</option>
+                    </select>
+                    <select
+                      className="select-box"
+                      style={{ padding: '4px 8px', fontSize: 12 }}
+                      value={hardsubSize}
+                      onChange={(e) => setHardsubSize(e.target.value as HardsubSize)}
+                      disabled={burning}
+                      aria-label="اندازه فونت زیرنویس"
+                    >
+                      <option value="sm">فونت: کوچک</option>
+                      <option value="md">فونت: متوسط</option>
+                      <option value="lg">فونت: بزرگ</option>
+                    </select>
+                    <select
+                      className="select-box"
+                      style={{ padding: '4px 8px', fontSize: 12 }}
+                      value={hardsubPos}
+                      onChange={(e) => setHardsubPos(e.target.value as HardsubPosition)}
+                      disabled={burning}
+                      aria-label="موقعیت زیرنویس"
+                    >
+                      <option value="bottom">موقعیت: پایین</option>
+                      <option value="middle">موقعیت: وسط (ریلز)</option>
+                      <option value="top">موقعیت: بالا</option>
+                    </select>
+                  </div>
+
+                  {burning && (
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${Math.round(burnProgress * 100)}%` }} />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

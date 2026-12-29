@@ -15,7 +15,9 @@ import {
   FolderPlus,
   HardDriveDownload,
   Languages,
+  Lock,
   Menu,
+  MessageSquareText,
   Mic,
   Moon,
   Pin,
@@ -34,7 +36,9 @@ import {
   X,
 } from 'lucide-react';
 import { categorizeOffline, categorizeWithAI } from './categorizer/categorizer';
+import { ArchiveChatModal } from './components/ArchiveChatModal';
 import { CategoryModal } from './components/CategoryModal';
+import { LockScreen } from './components/LockScreen';
 import { NoteDetailModal } from './components/NoteDetailModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TasksHub } from './components/TasksHub';
@@ -58,6 +62,8 @@ import {
 } from './storage/db';
 import { buildSubtitleCues, cuesToSrt, isVideoNote } from './subtitles/srt';
 import type { AIConfig, Category, DownloadProgress, OcrLineData, TranscriptWord, VoiceNote } from './types';
+import { decryptBackupJson, encryptBackupJson, hasPinLock, isEncryptedBackup } from './utils/cryptoBackup';
+import { downloadTextSmart, getAndroidBridge } from './utils/fileDownload';
 import { acquireWakeLock, type WakeLockHandle } from './utils/wakeLock';
 
 function formatDuration(sec: number): string {
@@ -68,13 +74,7 @@ function formatDuration(sec: number): string {
 }
 
 function downloadBlob(content: string, filename: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadTextSmart(content, filename, mime).catch(() => {});
 }
 
 const QUICK_LANGUAGES = [
@@ -143,10 +143,13 @@ export default function App() {
   const [translateOfflineReady, setTranslateOfflineReady] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
 
-  // Modals & toast
+  // Modals, LockScreen & toast
+  const [locked, setLocked] = useState(() => hasPinLock());
+  const [pinConfigured, setPinConfigured] = useState(() => hasPinLock());
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [editingCategory, setEditingCategory] = useState<Category | null | undefined>(undefined);
   const [showSettings, setShowSettings] = useState(false);
+  const [showArchiveChat, setShowArchiveChat] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -581,7 +584,12 @@ export default function App() {
 
   const handleImportBackup = async (file: File) => {
     try {
-      const raw = await file.text();
+      let raw = await file.text();
+      if (isEncryptedBackup(raw)) {
+        const pw = window.prompt('این فایل بکاپ رمزگذاری‌شده (AES-256) است. رمز عبور را وارد کنید:');
+        if (!pw) return;
+        raw = await decryptBackupJson(raw, pw);
+      }
       const { importedNotes, importedCategories } = await importBackupJson(raw);
       const [cats, allNotes] = await Promise.all([getAllCategories(), getAllNotes()]);
       setCategories(cats);
@@ -591,6 +599,65 @@ export default function App() {
       setErrorMsg(err instanceof Error ? err.message : 'خطا در خواندن فایل بکاپ JSON');
     }
   };
+
+  const handleExportEncryptedBackup = async (password: string) => {
+    if (!notes.length) {
+      notify('یادداشتی برای بکاپ گرفتن وجود ندارد.');
+      return;
+    }
+    const plain = exportNotesAsJson(notes, categories);
+    const enc = await encryptBackupJson(plain, password);
+    await downloadTextSmart(
+      enc,
+      `avanegar-encrypted-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json;charset=utf-8'
+    );
+    notify('بکاپ رمزگذاری‌شده (AES-256) ذخیره شد.');
+  };
+
+  // Native Android APK Share Intent receiver (from Telegram / Gallery / Files)
+  useEffect(() => {
+    const consumeNativeShare = async () => {
+      const bridge = getAndroidBridge();
+      if (!bridge?.consumePendingShare) return;
+      try {
+        const raw = bridge.consumePendingShare();
+        if (!raw) return;
+        const payload = JSON.parse(raw) as {
+          text?: string;
+          files?: Array<{ name: string; mime: string; base64: string }>;
+        };
+        const files: File[] = [];
+        for (const f of payload.files || []) {
+          const bin = atob(f.base64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          files.push(new File([bytes], f.name, { type: f.mime || 'application/octet-stream' }));
+        }
+        if (files.length > 0) {
+          notify(`${files.length} فایل از اشتراک‌گذاری اندروید دریافت شد؛ در حال پردازش...`);
+          await handleFiles(files);
+        } else if (payload.text?.trim()) {
+          await createNoteFromTranscript({
+            text: payload.text.trim(),
+            words: [],
+            language: 'fa',
+            durationSec: 0,
+            source: 'text',
+          });
+        }
+      } catch {
+        // ignore malformed share
+      }
+    };
+
+    consumeNativeShare();
+    const handler = () => {
+      consumeNativeShare();
+    };
+    window.addEventListener('avanegar-native-share', handler);
+    return () => window.removeEventListener('avanegar-native-share', handler);
+  }, [categories.length]);
 
   const handleToggleTaskFromHub = async (noteId: string, taskId: string) => {
     const target = notes.find((n) => n.id === noteId);
@@ -776,6 +843,10 @@ export default function App() {
   const liveOpenText = liveUpdate ? wordsToText([...liveUpdate.committed, ...liveUpdate.open]) : '';
   const liveTailText = liveUpdate ? wordsToText(liveUpdate.tail) : '';
 
+  if (locked) {
+    return <LockScreen onUnlock={() => setLocked(false)} />;
+  }
+
   return (
     <div
       onDragOver={(e) => {
@@ -959,6 +1030,19 @@ export default function App() {
               </span>
               <span className="nav-count">{countsByCategory.pendingTasks || 0}</span>
             </button>
+
+            <button
+              className="nav-item"
+              onClick={() => {
+                setShowArchiveChat(true);
+                setSidebarOpen(false);
+              }}
+            >
+              <span className="nav-item-main">
+                <MessageSquareText size={16} color="var(--accent)" />
+                <span className="nav-item-name">پرسش از آرشیو</span>
+              </span>
+            </button>
           </div>
 
           <div className="nav-section">
@@ -1084,6 +1168,21 @@ export default function App() {
                 <span>{theme === 'dark' ? 'حالت روشن' : 'حالت تیره'}</span>
               </span>
             </button>
+
+            {pinConfigured && (
+              <button
+                className="nav-item"
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setLocked(true);
+                }}
+              >
+                <span className="nav-item-main">
+                  <Lock size={16} color="var(--warn)" />
+                  <span>قفل کردن اپ</span>
+                </span>
+              </button>
+            )}
           </div>
         </aside>
 
@@ -1698,8 +1797,20 @@ export default function App() {
             setAiConfig(cfg);
             saveAIConfig(cfg);
           }}
+          onExportEncryptedBackup={handleExportEncryptedBackup}
+          onPinChanged={setPinConfigured}
           onClose={() => setShowSettings(false)}
           onNotify={notify}
+        />
+      )}
+
+      {showArchiveChat && (
+        <ArchiveChatModal
+          notes={notes}
+          categories={categories}
+          aiConfig={aiConfig}
+          onOpenNote={(id) => setActiveNoteId(id)}
+          onClose={() => setShowArchiveChat(false)}
         />
       )}
 
