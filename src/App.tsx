@@ -14,6 +14,7 @@ import {
   Film,
   FolderPlus,
   HardDriveDownload,
+  Languages,
   Menu,
   Mic,
   Moon,
@@ -37,9 +38,11 @@ import { CategoryModal } from './components/CategoryModal';
 import { NoteDetailModal } from './components/NoteDetailModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TasksHub } from './components/TasksHub';
+import { TranslatorStudio } from './components/TranslatorStudio';
 import { getLangLabel, MODELS } from './engine/models';
 import { tinyASREngine, wordsToText, type LiveTranscriptUpdate } from './engine/tinyasrEngine';
 import { khatkhanEngine } from './ocr/khatkhanEngine';
+import { tinyTranslateEngine } from './translate/tinytranslateEngine';
 import {
   deleteCategory,
   deleteNote,
@@ -126,8 +129,8 @@ export default function App() {
   const [showQuickText, setShowQuickText] = useState(false);
   const [quickText, setQuickText] = useState('');
 
-  // Studio mode ('voice' | 'ocr') & batch merge option
-  const [studioMode, setStudioMode] = useState<'voice' | 'ocr'>('voice');
+  // Studio mode ('voice' | 'ocr' | 'translate') & batch merge option
+  const [studioMode, setStudioMode] = useState<'voice' | 'ocr' | 'translate'>('voice');
   const [mergeMultiFiles, setMergeMultiFiles] = useState(false);
 
   // Offline / PWA / Native Android state
@@ -137,6 +140,7 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [offlineReady, setOfflineReady] = useState(false);
   const [ocrOfflineReady, setOcrOfflineReady] = useState(false);
+  const [translateOfflineReady, setTranslateOfflineReady] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
 
   // Modals & toast
@@ -181,16 +185,18 @@ export default function App() {
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
 
     (async () => {
-      const [cats, savedNotes, cached, ocrCached] = await Promise.all([
+      const [cats, savedNotes, cached, ocrCached, trCached] = await Promise.all([
         getAllCategories(),
         getAllNotes(),
         tinyASREngine.getCachedModels(),
         khatkhanEngine.isOcrCached(),
+        tinyTranslateEngine.isEnFaCached(),
       ]);
       setCategories(cats);
       setNotes(savedNotes);
       setOfflineReady(cached.includes('fa.tzf'));
       setOcrOfflineReady(ocrCached);
+      setTranslateOfflineReady(trCached);
     })();
 
     tinyASREngine
@@ -237,6 +243,20 @@ export default function App() {
     } catch (err) {
       setDlProgress(null);
       setErrorMsg(err instanceof Error ? err.message : 'خطا در دانلود مدل خط‌خوان');
+    }
+  };
+
+  const handlePrepareOfflineTranslate = async () => {
+    setErrorMsg(null);
+    try {
+      await navigator.storage?.persist?.().catch(() => {});
+      await tinyTranslateEngine.prepareOfflineEnFa((p) => setDlProgress(p));
+      setDlProgress(null);
+      setTranslateOfflineReady(true);
+      notify('مترجم آفلاین انگلیسی ↔ فارسی ذخیره شد و بدون اینترنت آماده است!');
+    } catch (err) {
+      setDlProgress(null);
+      setErrorMsg(err instanceof Error ? err.message : 'خطا در دانلود مدل مترجم');
     }
   };
 
@@ -866,6 +886,26 @@ export default function App() {
             </button>
           )}
 
+          {translateOfflineReady ? (
+            <div
+              className="engine-badge"
+              style={{ borderColor: 'rgba(5, 150, 105, 0.35)', color: 'var(--success)', fontWeight: 600 }}
+            >
+              <CheckCircle2 size={15} />
+              <span>{isNativeAndroid ? 'مترجم EN↔FA (داخلی آماده)' : 'مترجم آفلاین کش شد'}</span>
+            </div>
+          ) : (
+            <button
+              className="btn btn-secondary btn-sm"
+              style={{ width: '100%', justifyContent: 'flex-start' }}
+              onClick={handlePrepareOfflineTranslate}
+              disabled={!!dlProgress || !!busyStage}
+            >
+              <Languages size={15} color="var(--accent)" />
+              ذخیره مترجم EN↔FA
+            </button>
+          )}
+
           {installPrompt && (
             <button
               className="btn btn-primary btn-sm"
@@ -1051,7 +1091,7 @@ export default function App() {
         <main className="main-area">
           {/* Voice / Video / OCR Studio */}
           <section className="studio-card">
-            <div className="mode-switch">
+            <div className="mode-switch mode-switch-3">
               <button
                 type="button"
                 className={`mode-btn ${studioMode === 'voice' ? 'active' : ''}`}
@@ -1059,7 +1099,7 @@ export default function App() {
                 disabled={isRecording}
               >
                 <Mic size={16} />
-                ویس و فیلم (TinyASR + زیرنویس SRT)
+                ویس و فیلم (SRT)
               </button>
               <button
                 type="button"
@@ -1068,7 +1108,16 @@ export default function App() {
                 disabled={isRecording}
               >
                 <ScanText size={16} />
-                عکس و PDF فارسی (خط‌خوان OCR)
+                عکس و PDF (خط‌خوان)
+              </button>
+              <button
+                type="button"
+                className={`mode-btn ${studioMode === 'translate' ? 'active' : ''}`}
+                onClick={() => setStudioMode('translate')}
+                disabled={isRecording}
+              >
+                <Languages size={16} />
+                مترجم آفلاین (۸۲ زبان)
               </button>
             </div>
 
@@ -1190,7 +1239,7 @@ export default function App() {
                   </div>
                 </div>
               </>
-            ) : (
+            ) : studioMode === 'ocr' ? (
               <>
                 <div className="studio-top">
                   <div className="studio-heading">
@@ -1252,19 +1301,41 @@ export default function App() {
                   </div>
                 </div>
               </>
+            ) : null}
+
+            {studioMode === 'translate' && (
+              <TranslatorStudio
+                onDownloadProgress={setDlProgress}
+                onCachedChanged={() => {
+                  tinyTranslateEngine.isEnFaCached().then(setTranslateOfflineReady).catch(() => {});
+                }}
+                onSaveAsNote={async (translatedText, targetLang) => {
+                  await createNoteFromTranscript({
+                    text: translatedText,
+                    words: [],
+                    language: targetLang,
+                    durationSec: 0,
+                    source: 'text',
+                  });
+                }}
+                onNotify={notify}
+                onError={setErrorMsg}
+              />
             )}
 
             {/* Multi-file merge option */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <label className="merge-toggle">
-                <input
-                  type="checkbox"
-                  checked={mergeMultiFiles}
-                  onChange={(e) => setMergeMultiFiles(e.target.checked)}
-                />
-                <span>ادغام چند فایل انتخابی در یک یادداشت واحد (مناسب برای چند ویس جلسه یا صفحات یک کتاب)</span>
-              </label>
-            </div>
+            {studioMode !== 'translate' && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <label className="merge-toggle">
+                  <input
+                    type="checkbox"
+                    checked={mergeMultiFiles}
+                    onChange={(e) => setMergeMultiFiles(e.target.checked)}
+                  />
+                  <span>ادغام چند فایل انتخابی در یک یادداشت واحد (مناسب برای چند ویس جلسه یا صفحات یک کتاب)</span>
+                </label>
+              </div>
+            )}
 
             {/* Quick Text Input for instant categorization test */}
             {showQuickText && (
@@ -1530,7 +1601,7 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="bottom-nav" aria-label="ناوبری موبایل">
+      <nav className="bottom-nav bottom-nav-5" aria-label="ناوبری موبایل">
         <button
           type="button"
           className={`bottom-nav-btn ${selectedFilter !== 'tasks' && studioMode === 'voice' ? 'active' : ''}`}
@@ -1540,8 +1611,8 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         >
-          <Mic size={19} />
-          <span>ویس و فیلم</span>
+          <Mic size={18} />
+          <span>ویس</span>
         </button>
 
         <button
@@ -1553,20 +1624,33 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         >
-          <ScanText size={19} />
-          <span>اسکن OCR</span>
+          <ScanText size={18} />
+          <span>OCR</span>
         </button>
 
         <button
           type="button"
-          className={`bottom-nav-btn ${selectedFilter !== 'tasks' ? '' : ''}`}
+          className={`bottom-nav-btn ${selectedFilter !== 'tasks' && studioMode === 'translate' ? 'active' : ''}`}
+          onClick={() => {
+            setStudioMode('translate');
+            if (selectedFilter === 'tasks') setSelectedFilter('all');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        >
+          <Languages size={18} />
+          <span>مترجم</span>
+        </button>
+
+        <button
+          type="button"
+          className="bottom-nav-btn"
           onClick={() => {
             if (selectedFilter === 'tasks') setSelectedFilter('all');
             setTimeout(() => notesSectionRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
           }}
         >
-          <FileText size={19} />
-          <span>یادداشت‌ها</span>
+          <FileText size={18} />
+          <span>یادداشت</span>
         </button>
 
         <button
@@ -1577,7 +1661,7 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         >
-          <CheckSquare size={19} />
+          <CheckSquare size={18} />
           <span>کارها</span>
           {(countsByCategory.pendingTasks || 0) > 0 && (
             <span className="bottom-nav-badge">{countsByCategory.pendingTasks}</span>

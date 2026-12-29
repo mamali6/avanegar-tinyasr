@@ -14,6 +14,11 @@ export default defineConfig({
         target: 'https://dkaraush.github.io/tinyasr',
         changeOrigin: true,
       },
+      '/translate-models': {
+        target: 'https://dkaraush.github.io/tinytranslate',
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/translate-models/, '/models'),
+      },
     },
   },
   preview: {
@@ -26,6 +31,11 @@ export default defineConfig({
       '/models': {
         target: 'https://dkaraush.github.io/tinyasr',
         changeOrigin: true,
+      },
+      '/translate-models': {
+        target: 'https://dkaraush.github.io/tinytranslate',
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/translate-models/, '/models'),
       },
     },
   },

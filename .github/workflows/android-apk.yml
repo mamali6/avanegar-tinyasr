@@ -33,15 +33,20 @@ jobs:
       - name: Build web bundle
         run: npm run build
 
-      - name: Bundle TinyASR Persian & Core Speech Models inside APK (100% Offline)
+      - name: Bundle TinyASR Persian & TinyTranslate EN<->FA Models inside APK (100% Offline)
         run: |
-          mkdir -p dist/models
-          BASE="https://dkaraush.github.io/tinyasr/models"
+          mkdir -p dist/models dist/translate-models
+          ASR_BASE="https://dkaraush.github.io/tinyasr/models"
           for f in silero_vad.onnx.gz tinypar.tpar.gz tinylid.bin.gz fa.tzf.gz; do
-            echo "Downloading $f into dist/models/..."
-            curl -fSL --retry 4 --retry-delay 3 "$BASE/$f" -o "dist/models/$f"
+            echo "Downloading ASR $f..."
+            curl -fSL --retry 4 --retry-delay 3 "$ASR_BASE/$f" -o "dist/models/$f"
           done
-          ls -lh dist/models/
+          TT_BASE="https://dkaraush.github.io/tinytranslate/models"
+          for f in core.ttpack.gz fa.ttpack.gz fa_in.ttpack.gz fa_out.ttpack.gz en.ttpack.gz en_in.ttpack.gz en_out.ttpack.gz; do
+            echo "Downloading TinyTranslate $f..."
+            curl -fSL --retry 4 --retry-delay 3 "$TT_BASE/$f" -o "dist/translate-models/$f"
+          done
+          ls -lh dist/models/ dist/translate-models/
 
       - name: Sync Capacitor Android assets
         run: npx cap sync android

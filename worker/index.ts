@@ -5,6 +5,9 @@ interface Env {
 const UPSTREAM_MODELS_BASE = 'https://dkaraush.github.io/tinyasr/models/';
 const SAFE_MODEL_FILE = /^[a-z0-9._-]+\.(tzf|onnx|tpar|bin)(\.gz)?$/i;
 
+const UPSTREAM_TRANSLATE_BASE = 'https://dkaraush.github.io/tinytranslate/models/';
+const SAFE_TRANSLATE_FILE = /^[a-z0-9_-]+\.ttpack(\.gz)?$/i;
+
 const UPSTREAM_OCR_BASE = 'https://huggingface.co/RezaRoustaei/khatkhan/resolve/main/';
 const ALLOWED_OCR_FILES = new Set([
   'det/inference.onnx',
@@ -90,6 +93,15 @@ export default {
         return new Response('Invalid model filename', { status: 400 });
       }
       return proxyCachedBinary(request, ctx, `${UPSTREAM_MODELS_BASE}${file}`);
+    }
+
+    // 1b) TinyTranslate modular packs (/translate-models/<file>)
+    if (url.pathname.startsWith('/translate-models/')) {
+      const file = url.pathname.slice('/translate-models/'.length);
+      if (!SAFE_TRANSLATE_FILE.test(file)) {
+        return new Response('Invalid translate pack filename', { status: 400 });
+      }
+      return proxyCachedBinary(request, ctx, `${UPSTREAM_TRANSLATE_BASE}${file}`);
     }
 
     // 2) Khatkhan Persian OCR models (/ocr-models/<path>)

@@ -1,7 +1,8 @@
 // Offline-First PWA Service Worker + Web Share Target + Cross-Origin Isolation headers
-const APP_CACHE = 'avanegar-app-v7';
+const APP_CACHE = 'avanegar-app-v8';
 const MODEL_CACHE = 'tinyasr-models-v1';
 const OCR_MODEL_CACHE = 'khatkhan-models-v2';
+const TRANSLATE_MODEL_CACHE = 'tinytranslate-models-v1';
 const SHARE_CACHE = 'avanegar-share-v1';
 
 const CORE_ASSETS = [
@@ -62,7 +63,14 @@ self.addEventListener('activate', (ev) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((k) => k !== APP_CACHE && k !== MODEL_CACHE && k !== OCR_MODEL_CACHE && k !== SHARE_CACHE)
+          .filter(
+            (k) =>
+              k !== APP_CACHE &&
+              k !== MODEL_CACHE &&
+              k !== OCR_MODEL_CACHE &&
+              k !== TRANSLATE_MODEL_CACHE &&
+              k !== SHARE_CACHE
+          )
           .map((k) => caches.delete(k))
       );
       await self.clients.claim();
@@ -153,6 +161,25 @@ self.addEventListener('fetch', (ev) => {
     ev.respondWith(
       (async () => {
         const cache = await caches.open(OCR_MODEL_CACHE);
+        const cached = await cache.match(req);
+        if (cached) return withIsolationHeaders(cached);
+        const net = await fetch(req);
+        if (net.ok) cache.put(req, net.clone()).catch(() => {});
+        return withIsolationHeaders(net);
+      })()
+    );
+    return;
+  }
+
+  // 1c) TinyTranslate packs: Cache-First
+  const isTranslateModel =
+    (url.origin === self.location.origin && url.pathname.startsWith('/translate-models/')) ||
+    (url.hostname === 'dkaraush.github.io' && url.pathname.includes('/tinytranslate/models/'));
+
+  if (isTranslateModel) {
+    ev.respondWith(
+      (async () => {
+        const cache = await caches.open(TRANSLATE_MODEL_CACHE);
         const cached = await cache.match(req);
         if (cached) return withIsolationHeaders(cached);
         const net = await fetch(req);

@@ -3,6 +3,7 @@ import { Cpu, Download, Sparkles, Trash2, X } from 'lucide-react';
 import { tinyASREngine } from '../engine/tinyasrEngine';
 import { MODELS } from '../engine/models';
 import { khatkhanEngine } from '../ocr/khatkhanEngine';
+import { tinyTranslateEngine } from '../translate/tinytranslateEngine';
 import type { AIConfig, DownloadProgress } from '../types';
 
 interface Props {
@@ -16,12 +17,18 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
   const [cfg, setCfg] = useState<AIConfig>(aiConfig);
   const [cachedModels, setCachedModels] = useState<string[]>([]);
   const [ocrCached, setOcrCached] = useState(false);
+  const [translateCached, setTranslateCached] = useState(false);
   const [dlProgress, setDlProgress] = useState<DownloadProgress | null>(null);
 
   const refreshCache = async () => {
-    const [list, hasOcr] = await Promise.all([tinyASREngine.getCachedModels(), khatkhanEngine.isOcrCached()]);
+    const [list, hasOcr, hasTr] = await Promise.all([
+      tinyASREngine.getCachedModels(),
+      khatkhanEngine.isOcrCached(),
+      tinyTranslateEngine.isEnFaCached(),
+    ]);
     setCachedModels(list);
     setOcrCached(hasOcr);
+    setTranslateCached(hasTr);
   };
 
   useEffect(() => {
@@ -52,10 +59,26 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
     }
   };
 
+  const handleDownloadTranslate = async () => {
+    try {
+      await tinyTranslateEngine.prepareOfflineEnFa((p) => setDlProgress(p));
+      setDlProgress(null);
+      await refreshCache();
+      onNotify('مدل مترجم آفلاین (انگلیسی ↔ فارسی) در حافظه کش شد.');
+    } catch (err) {
+      setDlProgress(null);
+      onNotify(err instanceof Error ? err.message : 'خطا در دانلود مدل مترجم');
+    }
+  };
+
   const handleClearCache = async () => {
-    await Promise.all([tinyASREngine.clearModelCache(), khatkhanEngine.clearOcrCache()]);
+    await Promise.all([
+      tinyASREngine.clearModelCache(),
+      khatkhanEngine.clearOcrCache(),
+      tinyTranslateEngine.clearCache(),
+    ]);
     await refreshCache();
-    onNotify('کش مدل‌های صوتی و OCR پاک شد.');
+    onNotify('کش مدل‌های صوتی، OCR و مترجم پاک شد.');
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -85,14 +108,14 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
                   مدل‌های آفلاین ذخیره‌شده در مرورگر
                 </div>
                 <span className="tag-pill">
-                  {cachedModels.length + (ocrCached ? 1 : 0)} مدل کش‌شده
+                  {cachedModels.length + (ocrCached ? 1 : 0) + (translateCached ? 1 : 0)} مدل کش‌شده
                 </span>
               </div>
               <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
                 مدل‌های TinyASR (حدود ۳۵ مگابایت برای فارسی) فقط یک بار دانلود می‌شوند و در کش مرورگر می‌مانند تا دفعات بعدی فوری و بدون نیاز به اینترنت اجرا شوند.
               </p>
 
-              {(cachedModels.length > 0 || ocrCached) && (
+              {(cachedModels.length > 0 || ocrCached || translateCached) && (
                 <div className="note-tags">
                   {cachedModels.map((f) => {
                     const spec = MODELS.find((m) => m.file === f);
@@ -103,6 +126,7 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
                     );
                   })}
                   {ocrCached && <span className="tag-pill">✓ خط‌خوان OCR (فارسی)</span>}
+                  {translateCached && <span className="tag-pill">✓ مترجم آفلاین (EN ↔ FA)</span>}
                 </div>
               )}
 
@@ -146,7 +170,16 @@ export const SettingsModal: React.FC<Props> = ({ aiConfig, onSaveAI, onClose, on
                   <Download size={14} />
                   پیش‌دانلود خط‌خوان OCR (۱۸ MB)
                 </button>
-                {(cachedModels.length > 0 || ocrCached) && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleDownloadTranslate}
+                  disabled={!!dlProgress}
+                >
+                  <Download size={14} />
+                  پیش‌دانلود مترجم EN↔FA (~۶۰ MB)
+                </button>
+                {(cachedModels.length > 0 || ocrCached || translateCached) && (
                   <button type="button" className="btn btn-danger btn-sm" onClick={handleClearCache}>
                     <Trash2 size={14} />
                     پاک کردن کش مدل‌ها

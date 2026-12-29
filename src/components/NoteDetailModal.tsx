@@ -6,6 +6,7 @@ import {
   Download,
   FileText,
   Film,
+  Languages,
   Merge,
   Pin,
   Plus,
@@ -32,9 +33,12 @@ import {
   type SubtitleCue,
   type SubtitlePreset,
 } from '../subtitles/srt';
-import type { ActionItem, Category, VoiceNote } from '../types';
+import { normalizeTranslateLang, TRANSLATE_LANGS } from '../translate/languages';
+import { tinyTranslateEngine } from '../translate/tinytranslateEngine';
+import type { ActionItem, Category, DownloadProgress, VoiceNote } from '../types';
 import { createNoteDocxBlob } from '../utils/docxExport';
 import { virastarPersian } from '../utils/persianVirastar';
+import { acquireWakeLock } from '../utils/wakeLock';
 
 interface Props {
   note: VoiceNote;
@@ -98,6 +102,15 @@ export const NoteDetailModal: React.FC<Props> = ({
   const [busyRecat, setBusyRecat] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+
+  // Offline translation state (note text + SRT subtitles)
+  const noteSrcLang = normalizeTranslateLang(note.language);
+  const [translateTarget, setTranslateTarget] = useState(() => (noteSrcLang === 'fa' ? 'en' : 'fa'));
+  const [bilingualSrt, setBilingualSrt] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translateStatus, setTranslateStatus] = useState<string | null>(null);
+  const [translateDl, setTranslateDl] = useState<DownloadProgress | null>(null);
+  const [translatedPreview, setTranslatedPreview] = useState<string | null>(null);
 
   useEffect(() => {
     setTitle(note.title);
@@ -311,6 +324,69 @@ export const NoteDetailModal: React.FC<Props> = ({
     }
   };
 
+  const handleTranslateNoteText = async () => {
+    if (translating || !text.trim()) return;
+    if (noteSrcLang === translateTarget) {
+      onNotify('زبان مبدأ و مقصد یکسان است.');
+      return;
+    }
+    setTranslating(true);
+    setTranslateStatus('در حال آماده‌سازی مترجم آفلاین...');
+    setTranslatedPreview('');
+    const wl = await acquireWakeLock();
+    try {
+      const res = await tinyTranslateEngine.translate(text, noteSrcLang, translateTarget, {
+        onDownload: (p) => setTranslateDl(p),
+        onPartial: (partial) => {
+          setTranslateDl(null);
+          setTranslateStatus('در حال ترجمه متن...');
+          setTranslatedPreview(partial);
+        },
+      });
+      setTranslatedPreview(res.text);
+      onNotify(`متن در ${(res.ms / 1000).toFixed(1)} ثانیه ترجمه شد.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'خطا در ترجمه متن');
+    } finally {
+      await wl.release();
+      setTranslateDl(null);
+      setTranslateStatus(null);
+      setTranslating(false);
+    }
+  };
+
+  const handleTranslateSrtCues = async () => {
+    if (translating || !cues.length) return;
+    if (noteSrcLang === translateTarget) {
+      onNotify('زبان زیرنویس و زبان مقصد یکسان است.');
+      return;
+    }
+    setTranslating(true);
+    setTranslateStatus('در حال آماده‌سازی مترجم زیرنویس...');
+    const wl = await acquireWakeLock();
+    try {
+      const nextCues = await tinyTranslateEngine.translateSubtitles(cues, noteSrcLang, translateTarget, {
+        bilingual: bilingualSrt,
+        onDownload: (p) => setTranslateDl(p),
+        onProgress: (done, total) => {
+          setTranslateDl(null);
+          setTranslateStatus(`در حال ترجمه زیرنویس: خط ${done} از ${total}...`);
+        },
+      });
+      commitSubtitles(
+        nextCues,
+        bilingualSrt ? 'زیرنویس دوزبانه آماده دانلود SRT است!' : 'زیرنویس با موفقیت ترجمه شد و آماده دانلود SRT است!'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'خطا در ترجمه زیرنویس');
+    } finally {
+      await wl.release();
+      setTranslateDl(null);
+      setTranslateStatus(null);
+      setTranslating(false);
+    }
+  };
+
   const dateStr = new Intl.DateTimeFormat('fa-IR', { dateStyle: 'medium', timeStyle: 'short' }).format(note.createdAt);
 
   return (
@@ -427,6 +503,131 @@ export const NoteDetailModal: React.FC<Props> = ({
               <span>{note.summary}</span>
             </div>
           )}
+
+          {/* Offline Translation Bar (Note text & SRT subtitles) */}
+          <div className="quick-text-box" style={{ gap: 8 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13 }}>
+                <Languages size={16} color="var(--accent)" />
+                ترجمه آفلاین (TinyTranslate)
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <select
+                  className="select-box"
+                  style={{ padding: '5px 10px', fontSize: 12.5 }}
+                  value={translateTarget}
+                  onChange={(e) => setTranslateTarget(e.target.value)}
+                  disabled={translating}
+                  aria-label="زبان مقصد ترجمه"
+                >
+                  {TRANSLATE_LANGS.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      به {l.nameFa} ({l.nativeName})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleTranslateNoteText}
+                  disabled={translating || !text.trim()}
+                >
+                  ترجمه متن
+                </button>
+                {hasSubtitles && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleTranslateSrtCues}
+                    disabled={translating}
+                  >
+                    <Subtitles size={13} />
+                    ترجمه زیرنویس SRT
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {hasSubtitles && (
+              <label className="merge-toggle" style={{ fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={bilingualSrt}
+                  onChange={(e) => setBilingualSrt(e.target.checked)}
+                  disabled={translating}
+                />
+                <span>ساخت زیرنویس دوزبانه (نگه داشتن جمله اصلی + ترجمه زیر آن)</span>
+              </label>
+            )}
+
+            {translateDl && (
+              <div className="progress-banner">
+                <div className="progress-row">
+                  <span>
+                    {translateDl.phase === 'downloading'
+                      ? `در حال دانلود ${translateDl.modelName}...`
+                      : `در حال بارگذاری ${translateDl.modelName}...`}
+                  </span>
+                  <span>
+                    {(translateDl.loaded / 1e6).toFixed(1)} / {(translateDl.total / 1e6).toFixed(1)} MB
+                  </span>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${Math.min(100, (translateDl.loaded / Math.max(1, translateDl.total)) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {translateStatus && !translateDl && (
+              <div className="progress-banner">
+                <span>{translateStatus}</span>
+              </div>
+            )}
+
+            {translatedPreview !== null && translatedPreview.length > 0 && (
+              <div className="translated-preview-box">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <strong style={{ fontSize: 12, color: 'var(--accent)' }}>خروجی ترجمه:</strong>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(translatedPreview);
+                        onNotify('ترجمه کپی شد.');
+                      }}
+                    >
+                      <Copy size={13} />
+                      کپی
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setText(translatedPreview);
+                        onUpdate({
+                          ...note,
+                          text: translatedPreview,
+                          language: translateTarget,
+                          updatedAt: Date.now(),
+                        });
+                        setTranslatedPreview(null);
+                        onNotify('متن ترجمه‌شده در یادداشت ذخیره شد.');
+                      }}
+                    >
+                      جایگزینی در یادداشت
+                    </button>
+                  </div>
+                </div>
+                <div dir="auto" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.8 }}>
+                  {translatedPreview}
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Image, Video or Audio Preview */}
           {mediaUrl && isImage && (
