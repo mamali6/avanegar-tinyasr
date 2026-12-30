@@ -7,6 +7,9 @@ interface AndroidBridge {
   stopSpeak?: () => void;
   printHtml?: (html: string, jobName: string) => boolean;
   consumePendingShare?: () => string;
+  startBgRecording?: () => boolean;
+  stopBgRecording?: () => void;
+  scheduleReminder?: (title: string, body: string, triggerAtMs: number) => boolean;
 }
 
 export function getAndroidBridge(): AndroidBridge | null {

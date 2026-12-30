@@ -1,5 +1,5 @@
 // Offline-First PWA Service Worker + Web Share Target + Cross-Origin Isolation headers
-const APP_CACHE = 'avanegar-app-v10';
+const APP_CACHE = 'avanegar-app-v11';
 const MODEL_CACHE = 'tinyasr-models-v1';
 const OCR_MODEL_CACHE = 'khatkhan-models-v2';
 const TRANSLATE_MODEL_CACHE = 'tinytranslate-models-v1';
@@ -132,6 +132,7 @@ self.addEventListener('fetch', (ev) => {
   if (req.method !== 'GET') return;
   if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (url.origin === self.location.origin && url.pathname.startsWith('/cdn-models/')) return;
 
   // 1a) TinyASR Model files: Cache-First
   const isModel =

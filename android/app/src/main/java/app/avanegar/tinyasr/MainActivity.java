@@ -1,5 +1,7 @@
 package app.avanegar.tinyasr;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -256,6 +258,52 @@ public class MainActivity extends BridgeActivity {
                 }
             });
             return true;
+        }
+
+        @JavascriptInterface
+        public boolean startBgRecording() {
+            try {
+                Intent svc = new Intent(MainActivity.this, RecordingForegroundService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc);
+                } else {
+                    startService(svc);
+                }
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void stopBgRecording() {
+            try {
+                stopService(new Intent(MainActivity.this, RecordingForegroundService.class));
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public boolean scheduleReminder(String title, String body, long triggerAtMs) {
+            try {
+                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (am == null) return false;
+                Intent intent = new Intent(MainActivity.this, ReminderReceiver.class);
+                intent.putExtra("title", title);
+                intent.putExtra("body", body);
+                int reqCode = (int) (triggerAtMs & 0x7fffffff);
+                PendingIntent pi = PendingIntent.getBroadcast(
+                        MainActivity.this,
+                        reqCode,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+                long target = Math.max(System.currentTimeMillis() + 3000L, triggerAtMs);
+                am.set(AlarmManager.RTC_WAKEUP, target, pi);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
     }
 }

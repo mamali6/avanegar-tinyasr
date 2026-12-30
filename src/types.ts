@@ -9,6 +9,13 @@ export interface ActionItem {
   id: string;
   text: string;
   done: boolean;
+  dueAt?: number;
+}
+
+export interface RecordingBookmark {
+  id: string;
+  sec: number;
+  label: string;
 }
 
 export interface Category {
@@ -49,6 +56,7 @@ export interface VoiceNote {
   matchedKeywords: string[];
   tags: string[];
   actionItems: ActionItem[];
+  bookmarks?: RecordingBookmark[];
   summary?: string;
   language: string;
   durationSec: number;

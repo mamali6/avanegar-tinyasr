@@ -35,6 +35,7 @@ import {
   cuesToSrt,
   cuesToTimestampedText,
   cuesToVtt,
+  formatShortTime,
   formatSrtTime,
   isVideoNote,
   mergeSubtitleCueWithNext,
@@ -43,6 +44,7 @@ import {
   type SubtitleCue,
   type SubtitlePreset,
 } from '../subtitles/srt';
+import { generateOfflineMeetingMinutes } from '../utils/meetingMinutes';
 import { normalizeTranslateLang, TRANSLATE_LANGS } from '../translate/languages';
 import { tinyTranslateEngine } from '../translate/tinytranslateEngine';
 import type { ActionItem, Category, DownloadProgress, VoiceNote } from '../types';
@@ -683,6 +685,98 @@ export const NoteDetailModal: React.FC<Props> = ({
             <div className="progress-banner" style={{ gap: 2 }}>
               <strong style={{ fontSize: 12 }}>خلاصه هوشمند:</strong>
               <span>{note.summary}</span>
+            </div>
+          )}
+
+          {/* Recording Bookmarks (Timestamp Tags) */}
+          {note.bookmarks && note.bookmarks.length > 0 && (
+            <div className="quick-text-box" style={{ gap: 8 }}>
+              <strong style={{ fontSize: 12.5 }}>⭐ نشانه‌گذاری‌های حین ضبط ({note.bookmarks.length})</strong>
+              <div className="note-tags">
+                {note.bookmarks.map((bm) => (
+                  <button
+                    key={bm.id}
+                    type="button"
+                    className="tag-pill"
+                    style={{ cursor: 'pointer', color: 'var(--accent)', fontWeight: 700 }}
+                    onClick={() => {
+                      if (mediaRef.current) {
+                        mediaRef.current.currentTime = bm.sec;
+                        mediaRef.current.play().catch(() => {});
+                      }
+                    }}
+                  >
+                    {formatShortTime(bm.sec)} — {bm.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Offline Meeting Minutes (Extractive Summary, Decisions, Numbers & Topics) */}
+          {text.trim().length >= 80 && (() => {
+            const mins = generateOfflineMeetingMinutes(text);
+            return (
+              <details className="quick-text-box" style={{ gap: 8 }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: 13 }}>
+                  📋 صورت‌جلسه و خلاصه هوشمند آفلاین (بدون نیاز به اینترنت)
+                </summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8, fontSize: 13 }}>
+                  {mins.bullets.length > 0 && (
+                    <div>
+                      <strong style={{ color: 'var(--accent)', fontSize: 12 }}>نکات کلیدی:</strong>
+                      <ul style={{ margin: '4px 0 0', paddingRight: 18 }}>
+                        {mins.bullets.map((b, i) => (
+                          <li key={i}>{b}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {mins.decisions.length > 0 && (
+                    <div>
+                      <strong style={{ color: 'var(--success)', fontSize: 12 }}>مصوبات و اقدامات گفته‌شده:</strong>
+                      <ul style={{ margin: '4px 0 0', paddingRight: 18 }}>
+                        {mins.decisions.map((d, i) => (
+                          <li key={i}>{d}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {mins.numbersAndDates.length > 0 && (
+                    <div className="note-tags">
+                      {mins.numbersAndDates.map((n, i) => (
+                        <span key={i} className="tag-pill">🔢 {n}</span>
+                      ))}
+                    </div>
+                  )}
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        const summaryText = mins.bullets.join(' • ');
+                        onUpdate({ ...note, summary: summaryText, updatedAt: Date.now() });
+                        onNotify('خلاصه جلسه در یادداشت ذخیره شد.');
+                      }}
+                    >
+                      ذخیره به‌عنوان خلاصه یادداشت
+                    </button>
+                  </div>
+                </div>
+              </details>
+            );
+          })()}
+
+          {isVideo && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <a
+                href="https://zirnegar-subtitles.dffdsasdasdas.workers.dev/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary btn-sm"
+              >
+                🎬 باز کردن استودیو حرفه‌ای زیرنویس (زیرنگار)
+              </a>
             </div>
           )}
 

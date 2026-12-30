@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
+  Bookmark,
   Camera,
   CheckCircle2,
   CheckSquare,
@@ -20,7 +21,9 @@ import {
   MessageSquareText,
   Mic,
   Moon,
+  Pause,
   Pin,
+  Play,
   RefreshCw,
   ScanText,
   Search,
@@ -61,8 +64,9 @@ import {
   saveNote,
 } from './storage/db';
 import { buildSubtitleCues, cuesToSrt, isVideoNote } from './subtitles/srt';
-import type { AIConfig, Category, DownloadProgress, OcrLineData, TranscriptWord, VoiceNote } from './types';
+import type { AIConfig, Category, DownloadProgress, OcrLineData, RecordingBookmark, TranscriptWord, VoiceNote } from './types';
 import { decryptBackupJson, encryptBackupJson, hasPinLock, isEncryptedBackup } from './utils/cryptoBackup';
+import { applyCustomDictionary } from './utils/customDictionary';
 import { downloadTextSmart, getAndroidBridge } from './utils/fileDownload';
 import { acquireWakeLock, type WakeLockHandle } from './utils/wakeLock';
 
@@ -114,6 +118,8 @@ export default function App() {
 
   // Recording state
   const [isRecording, setIsRecording] = useState(false);
+  const [isRecPaused, setIsRecPaused] = useState(false);
+  const [recBookmarks, setRecBookmarks] = useState<RecordingBookmark[]>([]);
   const [recSeconds, setRecSeconds] = useState(0);
   const [audioLevels, setAudioLevels] = useState<number[]>(Array(16).fill(0.12));
   const [liveUpdate, setLiveUpdate] = useState<LiveTranscriptUpdate | null>(null);
@@ -298,10 +304,11 @@ export default function App() {
       fileName?: string;
       ocrMeta?: VoiceNote['ocrMeta'];
       ocrLines?: OcrLineData[];
+      bookmarks?: RecordingBookmark[];
       audioBlob?: Blob;
       audioMime?: string;
     }) => {
-      const cleanText = payload.text.trim();
+      const cleanText = applyCustomDictionary(payload.text.trim());
       if (!cleanText) {
         notify(payload.source === 'ocr' ? 'متن فارسی قابل خواندنی در این تصویر پیدا نشد.' : 'متنی در این ویس تشخیص داده نشد.');
         return;
@@ -322,6 +329,7 @@ export default function App() {
         matchedKeywords: res.matchedKeywords,
         tags: res.tags,
         actionItems: res.actionItems,
+        bookmarks: payload.bookmarks && payload.bookmarks.length ? payload.bookmarks : undefined,
         summary: res.summary,
         language: payload.language,
         durationSec: payload.durationSec,
@@ -354,7 +362,11 @@ export default function App() {
       setBusyStage('در حال نهایی‌سازی متن و دسته‌بندی...');
       try {
         const result = await tinyASREngine.stopLiveRecording();
+        getAndroidBridge()?.stopBgRecording?.();
         setIsRecording(false);
+        setIsRecPaused(false);
+        const capturedBookmarks = [...recBookmarks];
+        setRecBookmarks([]);
         setAudioLevels(Array(16).fill(0.12));
         await wakeLockRef.current?.release();
         wakeLockRef.current = null;
@@ -365,6 +377,7 @@ export default function App() {
             language: result.language,
             durationSec: result.durationSec,
             source: 'mic',
+            bookmarks: capturedBookmarks,
             audioBlob: result.audioBlob,
             audioMime: 'audio/wav',
           });
@@ -382,6 +395,8 @@ export default function App() {
     try {
       setLiveUpdate(null);
       setRecSeconds(0);
+      setIsRecPaused(false);
+      setRecBookmarks([]);
       setBusyStage('در حال آماده‌سازی مدل و میکروفون...');
       await tinyASREngine.startLiveRecording(language, {
         onDownload: (p) => setDlProgress(p),
@@ -394,6 +409,7 @@ export default function App() {
       setDlProgress(null);
       setBusyStage(null);
       setIsRecording(true);
+      getAndroidBridge()?.startBgRecording?.();
       wakeLockRef.current = await acquireWakeLock();
       tinyASREngine.getCachedModels().then((c) => setOfflineReady(c.includes('fa.tzf'))).catch(() => {});
       timerRef.current = window.setInterval(() => setRecSeconds((s) => s + 1), 1000);
@@ -401,12 +417,40 @@ export default function App() {
       setDlProgress(null);
       setBusyStage(null);
       setIsRecording(false);
+      getAndroidBridge()?.stopBgRecording?.();
       setErrorMsg(
         err instanceof Error
           ? `دسترسی به میکروفون یا بارگذاری مدل ناموفق بود: ${err.message}`
           : 'خطا در شروع ضبط'
       );
     }
+  };
+
+  const handleTogglePauseRecord = () => {
+    if (!isRecording) return;
+    if (isRecPaused) {
+      tinyASREngine.resumeLiveRecording();
+      setIsRecPaused(false);
+      timerRef.current = window.setInterval(() => setRecSeconds((s) => s + 1), 1000);
+    } else {
+      tinyASREngine.pauseLiveRecording();
+      setIsRecPaused(true);
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    }
+  };
+
+  const handleAddLiveBookmark = () => {
+    if (!isRecording) return;
+    const bm: RecordingBookmark = {
+      id: `bm_${Date.now()}`,
+      sec: recSeconds,
+      label: `نکته مهم #${recBookmarks.length + 1}`,
+    };
+    setRecBookmarks((prev) => [...prev, bm]);
+    notify(`لحظه ${formatDuration(recSeconds)} نشانه‌گذاری شد.`);
   };
 
   // Handle uploaded/dropped audio, video, image, or PDF files seamlessly
@@ -652,6 +696,17 @@ export default function App() {
     };
 
     consumeNativeShare();
+    const importText = new URLSearchParams(window.location.search).get('importText');
+    if (importText && importText.trim()) {
+      window.history.replaceState({}, '', '/');
+      createNoteFromTranscript({
+        text: importText.trim(),
+        words: [],
+        language: 'fa',
+        durationSec: 0,
+        source: 'text',
+      }).catch(() => {});
+    }
     const handler = () => {
       consumeNativeShare();
     };
@@ -673,7 +728,7 @@ export default function App() {
     await handleUpdateNote({ ...target, actionItems: nextItems, updatedAt: Date.now() });
   };
 
-  const handleAddStandaloneTask = async (taskText: string) => {
+  const handleAddStandaloneTask = async (taskText: string, dueAt?: number) => {
     const now = Date.now();
     const note: VoiceNote = {
       id: `note-task-${now}`,
@@ -685,7 +740,7 @@ export default function App() {
       confidence: 1,
       matchedKeywords: ['کار سریع'],
       tags: ['کار'],
-      actionItems: [{ id: `act-${now}`, text: taskText, done: false }],
+      actionItems: [{ id: `act-${now}`, text: taskText, done: false, dueAt }],
       language: 'fa',
       durationSec: 0,
       source: 'text',
@@ -695,6 +750,13 @@ export default function App() {
     await saveNote(note);
     setNotes((prev) => [note, ...prev]);
     notify('کار جدید ثبت شد.');
+  };
+
+  const handleSetTaskDueAt = async (noteId: string, taskId: string, dueAt?: number) => {
+    const target = notes.find((n) => n.id === noteId);
+    if (!target) return;
+    const nextItems = target.actionItems.map((a) => (a.id === taskId ? { ...a, dueAt } : a));
+    await handleUpdateNote({ ...target, actionItems: nextItems, updatedAt: Date.now() });
   };
 
   const handleQuickTextSubmit = async (e: React.FormEvent) => {
@@ -1277,6 +1339,24 @@ export default function App() {
 
                       {isRecording && (
                         <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={handleTogglePauseRecord}
+                            title={isRecPaused ? 'ادامه ضبط' : 'مکث موقت ضبط'}
+                          >
+                            {isRecPaused ? <Play size={14} /> : <Pause size={14} />}
+                            {isRecPaused ? 'ادامه' : 'مکث'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={handleAddLiveBookmark}
+                            title="نشانه‌گذاری این لحظه مهم در جلسه"
+                          >
+                            <Bookmark size={14} />
+                            نشانه ({recBookmarks.length})
+                          </button>
                           <span className="rec-timer">{formatDuration(recSeconds)}</span>
                           <div className="wave-meter" aria-hidden="true">
                             {audioLevels.map((lvl, idx) => (
@@ -1513,6 +1593,7 @@ export default function App() {
               categories={categories}
               onToggleTask={handleToggleTaskFromHub}
               onDeleteTask={handleDeleteTaskFromHub}
+              onSetTaskDueAt={handleSetTaskDueAt}
               onAddStandaloneTask={handleAddStandaloneTask}
               onOpenNote={(id) => setActiveNoteId(id)}
             />

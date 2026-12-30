@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Cpu, Download, Lock, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import { BookMarked, Cpu, Database, Download, Lock, Plus, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import { tinyASREngine } from '../engine/tinyasrEngine';
 import { MODELS } from '../engine/models';
 import { khatkhanEngine } from '../ocr/khatkhanEngine';
 import { tinyTranslateEngine } from '../translate/tinytranslateEngine';
 import type { AIConfig, DownloadProgress } from '../types';
 import { clearPinLock, hasPinLock, setPinLock } from '../utils/cryptoBackup';
+import { type DictRule, loadCustomDictionary, saveCustomDictionary } from '../utils/customDictionary';
+import { formatBytesFa, inspectStorageUsage, type StorageReport } from '../utils/storageStats';
 
 interface Props {
   aiConfig: AIConfig;
@@ -32,16 +34,38 @@ export const SettingsModal: React.FC<Props> = ({
   const [pinEnabled, setPinEnabled] = useState(() => hasPinLock());
   const [newPin, setNewPin] = useState('');
   const [backupPassword, setBackupPassword] = useState('');
+  const [storage, setStorage] = useState<StorageReport | null>(null);
+  const [dictRules, setDictRules] = useState<DictRule[]>(() => loadCustomDictionary());
+  const [dictFrom, setDictFrom] = useState('');
+  const [dictTo, setDictTo] = useState('');
 
   const refreshCache = async () => {
-    const [list, hasOcr, hasTr] = await Promise.all([
+    const [list, hasOcr, hasTr, st] = await Promise.all([
       tinyASREngine.getCachedModels(),
       khatkhanEngine.isOcrCached(),
       tinyTranslateEngine.isEnFaCached(),
+      inspectStorageUsage(),
     ]);
     setCachedModels(list);
     setOcrCached(hasOcr);
     setTranslateCached(hasTr);
+    setStorage(st);
+  };
+
+  const handleAddDictRule = () => {
+    if (!dictFrom.trim() || !dictTo.trim()) return;
+    const next = [{ id: `d_${Date.now()}`, from: dictFrom.trim(), to: dictTo.trim() }, ...dictRules];
+    setDictRules(next);
+    saveCustomDictionary(next);
+    setDictFrom('');
+    setDictTo('');
+    onNotify('قاعده به واژه‌نامه شخصی اضافه شد.');
+  };
+
+  const handleDeleteDictRule = (id: string) => {
+    const next = dictRules.filter((r) => r.id !== id);
+    setDictRules(next);
+    saveCustomDictionary(next);
   };
 
   useEffect(() => {
@@ -357,6 +381,83 @@ export const SettingsModal: React.FC<Props> = ({
                 </button>
               </div>
             </div>
+
+            {/* Personal Auto-Replace Dictionary */}
+            <div className="quick-text-box">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                <BookMarked size={18} color="var(--accent)" />
+                واژه‌نامه شخصی اصلاح خودکار (Custom Dictionary)
+              </div>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
+                کلمات تخصصی، اسم افراد یا اصطلاحات انگلیسی که TinyASR اشتباه می‌نویسد را تعریف کنید تا خودکار اصلاح شوند.
+              </p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  className="input-box"
+                  style={{ flex: 1, minWidth: 130 }}
+                  value={dictFrom}
+                  onChange={(e) => setDictFrom(e.target.value)}
+                  placeholder="تشخیص اشتباه (مثلاً کلاد فلر)"
+                />
+                <input
+                  className="input-box"
+                  style={{ flex: 1, minWidth: 130 }}
+                  value={dictTo}
+                  onChange={(e) => setDictTo(e.target.value)}
+                  placeholder="نوشتار صحیح (مثلاً کلادفلر)"
+                />
+                <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddDictRule}>
+                  <Plus size={14} />
+                  افزودن
+                </button>
+              </div>
+              {dictRules.length > 0 && (
+                <div className="note-tags">
+                  {dictRules.map((r) => (
+                    <span key={r.id} className="tag-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      {r.from} ← <strong>{r.to}</strong>
+                      <button type="button" onClick={() => handleDeleteDictRule(r.id)} aria-label="حذف">
+                        <Trash2 size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Storage Manager */}
+            {storage && (
+              <div className="quick-text-box">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                    <Database size={18} color="var(--accent)" />
+                    مدیریت فضای حافظه دستگاه
+                  </div>
+                  <span className="tag-pill">{formatBytesFa(storage.totalUsedBytes)} مصرف‌شده</span>
+                </div>
+                {storage.cachesBreakdown.map((c) => (
+                  <div key={c.name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}>
+                    <span>
+                      {c.label} ({c.entries} فایل) — <strong>{formatBytesFa(c.bytes)}</strong>
+                    </span>
+                    {!c.name.startsWith('avanegar-app-') && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={async () => {
+                          if (typeof caches !== 'undefined') await caches.delete(c.name);
+                          await refreshCache();
+                          onNotify('کش انتخاب‌شده پاک شد.');
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        پاکسازی
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="modal-footer">

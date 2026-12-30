@@ -1,6 +1,7 @@
 import type { DownloadProgress, TranscriptWord } from '../types';
 import { MODEL_BASE_URL, MODEL_BY_LANG, MODEL_CACHE_NAME, MODEL_FALLBACK_BASE_URL, MODELS, resolveModelCode } from './models';
 import { HELPER_SRC, LID_SRC, MIC_WORKLET_SRC, THREADS_SRC, WORKER_SRC } from './workerSources';
+import { fetchResilientModel, isFileCachedInStorage, isNativeCapacitor } from '../utils/resilientModelFetch';
 
 export function wordsToText(words: TranscriptWord[]): string {
   let out = '';
@@ -51,89 +52,20 @@ async function gunzip(buf: ArrayBuffer): Promise<ArrayBuffer> {
   return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
 
-function isNativeCapacitor(): boolean {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
-  );
-}
-
 async function fetchWithCache(
   fileName: string,
   expectedBytes: number,
   onProgress?: (loaded: number, total: number) => void
 ): Promise<ArrayBuffer> {
-  const primaryUrl = `${MODEL_BASE_URL}${fileName}`;
-  const fallbackUrl = `${MODEL_FALLBACK_BASE_URL}${fileName}`;
-  const native = isNativeCapacitor();
-  const cacheAvailable = typeof caches !== 'undefined';
-  let cache: Cache | null = null;
-  if (cacheAvailable) {
-    try {
-      cache = await caches.open(MODEL_CACHE_NAME);
-      const cached = (await cache.match(primaryUrl)) || (await cache.match(fallbackUrl));
-      if (cached && cached.ok) {
-        const buf = await cached.arrayBuffer();
-        onProgress?.(buf.byteLength, buf.byteLength);
-        return buf;
-      }
-    } catch {
-      cache = null;
-    }
-  }
-
-  let res: Response;
-  let servedLocally = false;
-  try {
-    res = await fetch(primaryUrl, { mode: 'cors' });
-    const ct = res.headers.get('content-type') || '';
-    if (!res.ok || ct.includes('text/html')) {
-      res = await fetch(fallbackUrl, { mode: 'cors' });
-    } else if (native) {
-      servedLocally = true;
-    }
-  } catch {
-    res = await fetch(fallbackUrl, { mode: 'cors' });
-  }
-  if (!res.ok) throw new Error(`خطا در دانلود ${fileName} (${res.status})`);
-
-  const total = Number(res.headers.get('content-length')) || expectedBytes;
-  if (!res.body) {
-    const buf = await res.arrayBuffer();
-    onProgress?.(buf.byteLength, total);
-    return buf;
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let got = 0;
-  onProgress?.(0, total);
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    onProgress?.(got, total);
-  }
-  const blob = new Blob(chunks);
-  const buf = await blob.arrayBuffer();
-  // Don't duplicate APK-bundled models into WebView Cache Storage
-  if (cache && !servedLocally) {
-    try {
-      await cache.put(
-        primaryUrl,
-        new Response(buf.slice(0), {
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Cross-Origin-Resource-Policy': 'cross-origin',
-          },
-        })
-      );
-    } catch {
-      // Ignore quota errors
-    }
-  }
-  return buf;
+  return fetchResilientModel({
+    group: 'asr',
+    fileName,
+    primaryUrl: `${MODEL_BASE_URL}${fileName}`,
+    fallbackUrl: `${MODEL_FALLBACK_BASE_URL}${fileName}`,
+    cacheName: MODEL_CACHE_NAME,
+    expectedBytes,
+    onProgress,
+  });
 }
 
 function speechOnly(a: Float32Array): Float32Array {
@@ -225,6 +157,7 @@ class TinyASREngine {
     open: TranscriptWord[];
     tail: TranscriptWord[];
     lang: string;
+    paused: boolean;
     onUpdate: (u: LiveTranscriptUpdate) => void;
     onLevel: (rms: number) => void;
     stopResolve?: () => void;
@@ -550,7 +483,7 @@ class TinyASREngine {
     let raw = true;
 
     const handleChunk = (x: Float32Array) => {
-      if (!this.recording) return;
+      if (!this.recording || this.recording.paused) return;
       let sumSq = 0;
       for (let i = 0; i < x.length; i++) {
         const v = x[i];
@@ -594,11 +527,25 @@ class TinyASREngine {
       open: [],
       tail: [],
       lang: modelCode,
+      paused: false,
       onUpdate: callbacks.onUpdate,
       onLevel: callbacks.onLevel,
     };
 
     this.worker!.postMessage({ type: 'start', file: modelFile, lang: modelCode });
+  }
+
+  public pauseLiveRecording(): void {
+    if (!this.recording) return;
+    this.recording.paused = true;
+    this.recording.onLevel(0);
+    this.recording.ctx.suspend().catch(() => {});
+  }
+
+  public resumeLiveRecording(): void {
+    if (!this.recording) return;
+    this.recording.paused = false;
+    this.recording.ctx.resume().catch(() => {});
   }
 
   public async stopLiveRecording(): Promise<LiveRecordingResult | null> {
@@ -638,16 +585,9 @@ class TinyASREngine {
         // ignore
       }
     }
-    if (typeof caches !== 'undefined') {
-      try {
-        const cache = await caches.open(MODEL_CACHE_NAME);
-        const keys = await cache.keys();
-        for (const req of keys) {
-          const name = req.url.split('/').pop() || '';
-          if (name.endsWith('.tzf.gz')) found.add(name.replace(/\.gz$/, ''));
-        }
-      } catch {
-        // ignore
+    for (const m of MODELS) {
+      if (await isFileCachedInStorage(MODEL_CACHE_NAME, 'asr', `${m.file}.gz`, `${MODEL_BASE_URL}${m.file}.gz`)) {
+        found.add(m.file);
       }
     }
     return [...found];
