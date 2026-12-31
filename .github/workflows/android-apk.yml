@@ -45,7 +45,7 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           else
             keytool -genkeypair -v -keystore "$RUNNER_TEMP/release.jks" -alias avanegar \
-              -keyalg RSA -keysize 2048 -validity 10000 \
+              -keyalg RSA -sigalg SHA256withRSA -keysize 2048 -validity 10000 \
               -storepass avanegar2026 -keypass avanegar2026 \
               -dname "CN=Avanegar, OU=VoiceAI, O=Avanegar, L=Tehran, C=IR"
           fi
@@ -98,6 +98,16 @@ jobs:
           ./gradlew assembleRelease
           cp app/build/outputs/apk/release/app-release.apk ../avanegar-android-offline.apk
           ls -lh ../avanegar-android-offline.apk
+
+      - name: Verify APK Signatures & Manifest Badging
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BT"
+          for apk in avanegar-android-fa-compact.apk avanegar-android-offline.apk; do
+            echo "=== Verifying $apk ==="
+            "$BT/apksigner" verify --verbose --print-certs "$apk"
+            "$BT/aapt2" dump badging "$apk" | head -n 15
+          done
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
